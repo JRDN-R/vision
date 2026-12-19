@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 URL = 'https://vision-vortex-import.test/'
 HOOK = r'''
 let fixtureAudio=false,fixtureSerial=0,fixtureFinished=false,fixtureHoldLookup=false;
+let fixtureFailure='';
 const fixtureCalls=[],fixtureMeta={id:'vortex_fixture_project',key:'a'.repeat(64),revision:1,backendUrl:'https://fixture.ts.net'};
 projectQueueSave=()=>{};projectBackup=async()=>{};projectPerformSave=async()=>fixtureMeta;
 ensureRemoteProject=async()=>fixtureMeta;projectCapabilities=async()=>({capabilities:{frameCollectionsV1:true}});
@@ -16,6 +17,7 @@ youtubeAPI=async(path,options={})=>{
  if(path.startsWith('vortex/jobs/')){
   if(options.method==='DELETE')return{};
   if(fixtureHoldLookup)await new Promise(resolve=>window.fixtureReleaseLookup=resolve);
+  if(fixtureFailure)return{status:'error',error:fixtureFailure};
   return{status:'complete',media:{title:fixtureAudio?'Music fixture':'Video fixture',mediaType:fixtureAudio?'audio':'video'}};
  }
  if(path==='vortex/import')return{id:'import-'+fixtureSerial};
@@ -43,6 +45,11 @@ window.vortexFixture={
   state.nodes=[];state.edges=[];state.youtubeImports=[];renderAll();
  },
  audio:()=>{fixtureAudio=true;fixtureFinished=false;},finish:()=>{fixtureFinished=true;},
+ fail:message=>{fixtureFailure=message;},
+ watchFiles:()=>{
+  attachFiles=async(id,files)=>fixtureCalls.push({path:'attach',id,file:files[0].name});
+  importBoardFiles=async files=>fixtureCalls.push({path:'board',file:files[0].name});
+ },
  calls:()=>fixtureCalls,nodes:()=>state.nodes,queue:()=>state.youtubeImports,
  reopen:()=>{state.youtubeImports=normalizeYouTubeImports(JSON.parse(JSON.stringify(state.youtubeImports)));resumeYouTubeImports();},
  hold:()=>{fixtureHoldLookup=true;},switchAccount:()=>{accountAuthEpoch++;cancelVortexImportDialog();},
@@ -111,16 +118,82 @@ def main():
             assert page.evaluate('vortexFixture.nodes().length') == 1
             page.evaluate('vortexFixture.validate()')
             assert not downloads, 'Applying media must never download a file on this device'
+            # A private post stays on Meta. Only Apply sends a chosen file to the normal import path.
+            page.evaluate("""() => {
+             vortexFixture.watchFiles();
+             vortexFixture.fail('The media website requires sign-in for this request. Vortex downloads public media without source-account cookies.');
+             document.getElementById('addAttachmentsVortex').click();
+            }""")
+            source = page.locator('#vortexImportURL')
+            recovery = page.locator('#vortexImportRecovery')
+            find = page.locator('#vortexImportFind')
+            apply = page.locator('#vortexImportApply')
+            file = {'name':'saved.mp4', 'mimeType':'video/mp4', 'buffer':b'fixture video'}
+            source.fill('https://www.facebook.com.evil.test/reel/123456789/')
+            find.click()
+            expect(find).to_be_enabled()
+            expect(recovery).to_be_empty()
+            def calls():
+                return page.evaluate("vortexFixture.calls().filter(c=>['attach','board','vortex/import'].includes(c.path))")
+            original_calls = calls()
+            for mode, post in [('attach','https://www.facebook.com/reel/123456789/'),
+                               ('board','https://www.instagram.com/reel/abcDEF123/')]:
+                source.fill(post)
+                find.click()
+                link = recovery.locator('a')
+                expect(link).to_have_attribute('href', post)
+                expect(link).to_have_attribute('target', '_blank')
+                expect(link).to_have_attribute('rel', 'noopener noreferrer')
+                expect(apply).to_be_disabled()
+                assert page.locator('#vortexImportDialog').evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+                if mode == 'attach':
+                    expect(page.locator('#vortexImportStatus')).to_contain_text('private posts')
+                    recovery.locator('input').set_input_files(file)
+                    expect(apply).to_be_enabled()
+                    source.fill(post + '?edited=1')
+                    expect(recovery).to_be_empty()
+                    expect(apply).to_be_disabled()
+                    find.click()
+                else:
+                    expect(page.locator('#vortexImportStatus')).to_contain_text('iPhone viewer')
+                    assert page.evaluate('viewerCalls') == []
+                    link.click()
+                    assert page.evaluate('viewerCalls') == [post]
+                    assert len(context.pages) == 1
+                    expect(apply).to_be_disabled()
+                with page.expect_file_chooser() as chooser:
+                    recovery.get_by_role('button', name='Choose saved video').click()
+                chooser.value.set_files(file)
+                expect(page.locator('#vortexImportName')).to_have_text(file['name'])
+                assert calls() == original_calls
+                apply.click()
+                expect(page.locator('#vortexImportDialog')).to_be_hidden()
+                expected = {'path':mode, 'file':file['name']}
+                if mode == 'attach':
+                    expected['id'] = page.evaluate('vortexFixture.nodes()[0].id')
+                original_calls.append(expected)
+                assert calls() == original_calls
+                if mode == 'attach':
+                    page.evaluate("""() => {
+                     window.viewerCalls=[];
+                     window.VisionNative={isNative:true,openVortexPost:async url=>{viewerCalls.push(url);return true;}};
+                     document.getElementById('boardAddVortex').click();
+                    }""")
+                    expect(page.locator('#vortexImportNewModule')).to_be_checked()
+                    expect(recovery).to_be_empty()
+            page.evaluate('delete window.VisionNative')
             # Slow lookup responses are discarded after an account change.
             page.evaluate("document.getElementById('addAttachmentsVortex').click();vortexFixture.hold()")
-            page.locator('#vortexImportURL').fill('https://example.org/audio.mp3')
+            page.locator('#vortexImportURL').fill('https://www.instagram.com/reel/latePost/')
             page.locator('#vortexImportFind').click()
             page.wait_for_function('typeof fixtureReleaseLookup === "function"')
             page.evaluate('vortexFixture.switchAccount();fixtureReleaseLookup()')
             expect(page.locator('#vortexImportDialog')).to_be_hidden()
             expect(page.locator('#vortexImportSelection')).to_be_hidden()
+            expect(recovery).to_be_empty()
+            assert calls() == original_calls
             assert not errors, errors
-            print(f'{width}px: board/Files entry, Find/Apply, duplicate click, video/audio, restore, no download and account switch passed')
+            print(f'{width}px: board/Files, Find/Apply, video/audio, restore, restricted posts, native viewer and account switch passed')
             context.close()
         browser.close()
 

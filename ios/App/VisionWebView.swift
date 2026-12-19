@@ -13,6 +13,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published var bridgeReady = false
     @Published var showingDownloads = false
     @Published var showingSettings = false
+    @Published var privatePost: MetaPost?
     private let google = GoogleSignIn()
     private var authenticating = false
     private var downloadURLs: [ObjectIdentifier: URL] = [:]
@@ -194,6 +195,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func signOut() async {
         let oldUID = NativeSession.currentUID
+        privatePost = nil
         await AccountNotifications.shared.unregister()
         do {
             guard NativeSession.currentUID == oldUID else { return }
@@ -222,6 +224,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         case "sessionError": errorMessage = "Your sign-in could not be shared with Vortex. Reconnect in Vision."; replyHandler(true, nil)
         case "session":
             if body["signedIn"] as? Bool != true {
+                privatePost = nil
                 let oldUID = NativeSession.currentUID
                 Task {
                     await AccountNotifications.shared.unregister()
@@ -243,6 +246,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                           expires.isFinite, expires > Date().timeIntervalSince1970 - 60 else { throw NativeSessionError.invalidResponse }
                     let email = body["email"] as? String ?? ""
                     try NativeSession.save(FirebaseCredentials(uid: uid, email: email, idToken: token, refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: expires)))
+                    if oldUID != uid { privatePost = nil }
                     self.email = email
                     Task { await AccountNotifications.shared.refresh() }
                     if let oldUID, oldUID != uid { Task { await DownloadManager.shared.signOut(uid: oldUID) } }
@@ -253,6 +257,13 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                 }
                 replyHandler(true, nil)
             } catch { errorMessage = error.localizedDescription; replyHandler(nil, error.localizedDescription) }
+        case "vortexPost":
+            guard privatePost == nil, let uid = NativeSession.currentUID,
+                  let raw = body["url"] as? String, let post = MetaPost(raw, uid: uid) else {
+                replyHandler(nil, "Open a Facebook or Instagram post while signed in to Vision."); return
+            }
+            privatePost = post
+            replyHandler(true, nil)
         case "vortexJob":
             guard let id = body["jobID"] as? String, id.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil else {
                 replyHandler(nil, "Invalid Vortex job."); return
