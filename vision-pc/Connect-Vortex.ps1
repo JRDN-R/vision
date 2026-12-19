@@ -97,7 +97,7 @@ try {
     }
     if ($Action -eq 'Pair') {
         & $Python $Agent pair
-        if ($LASTEXITCODE -ne 0) { throw 'Pairing did not complete. Use a fresh Vortex code and retry.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Pairing did not complete. Retry with a fresh code or run -Action Start to resume existing connections.' }
     }
     if (-not (Get-VortexHelper)) {
         Remove-Item -LiteralPath $StopFile -Force -ErrorAction SilentlyContinue

@@ -510,3 +510,22 @@ test('ordinary links, desktop and the native app keep automatic paste lookup', a
     assert.ok(!h.node('postDialog').open);
   }
 });
+
+test('paired Safari explains the server lookup and keeps provider sign-in on the PC', async () => {
+  const h = harness({ios:true});
+  const post = 'https://www.facebook.com/share/v/clip/';
+  h.node('sourceInput').value = post;
+  h.evaluate("state.browserProfiles=['facebook'];submitSource(true)");
+  assert.equal(h.calls.length, 0);
+  assert.match(h.node('postLookupInfo').textContent,/saved Facebook browser/);
+  assert.match(h.node('privateOptions').textContent,/Manage saved browser/);
+  h.evaluate('submitSource()');
+  await tick();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].options.body.input, post);
+  assert.equal(h.calls[0].options.body.profileMedia, undefined);
+  h.evaluate("offerPostHelp($('sourceInput').value,'Sign in again on the server PC.',true)");
+  assert.equal(h.node('safariActions').hidden, true);
+  assert.equal(h.node('openPost').hidden, true);
+  assert.match(h.node('postDescription').textContent,/reconnect on the server PC/);
+});

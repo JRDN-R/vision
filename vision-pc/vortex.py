@@ -302,11 +302,12 @@ class VortexJobs:
                 clause += ' AND (created_at<? OR (created_at=? AND id<?))'
                 args += [prior['created_at'], prior['created_at'], prior['id']]
             with self.db() as db:
+                profiles = [r[0] for r in db.execute('SELECT provider FROM vortex_profiles WHERE uid=?', (uid,))]
                 rows = db.execute("SELECT * FROM vortex_jobs WHERE uid=? AND delete_requested=0 AND purpose=''" + clause +
                                   ' ORDER BY created_at DESC,id DESC LIMIT 101', args).fetchall()
             return jsonify(jobs=[self.snapshot(dict(row)) for row in rows[:100]],
                            nextCursor=rows[99]['id'] if len(rows) > 100 else None, serverTime=time.time(),
-                           vortexVersion=VORTEX_VERSION)
+                           vortexVersion=VORTEX_VERSION, browserProfiles=profiles)
 
         @app.route('/api/vortex/jobs/<job_id>', methods=['GET', 'DELETE'])
         def vortex_item(job_id):

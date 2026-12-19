@@ -71,7 +71,8 @@ only where keeping a personal sign-in is appropriate.
    code**. Enter it in the waiting PowerShell window within ten minutes.
    Check the Vortex account shown before confirming. Never use a code someone
    else sends you. Sign in directly on the provider's site in the new Edge
-   window. Complete any verification, leave the signed-in page open and press
+   window. Complete any verification and choose to stay signed in if offered.
+   Leave the signed-in page open and press
    Enter in PowerShell. Repeat pairing for the other site if needed.
 4. Keep that Windows user signed in and the PC awake. In Vortex on Safari or
    desktop, paste a post URL and press the arrow. Choose **Download** after
@@ -98,7 +99,7 @@ the pairing. It leaves the browser profile on the PC. To erase that profile,
 run the second command block with `-Action Remove` in place of
 `-Action Pair -StartAtLogon` and choose the site. To leave the profile in
 place and disable automatic startup, use `-Action Stop`. Use `-Action Start`
-to resume. Pairing replaces any older profile for the same site in that
+to resume, including after a failed or cancelled pairing. Pairing replaces any older profile for the same site in that
 Windows account.
 
 ### Direct links and iPhone alternatives

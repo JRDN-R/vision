@@ -78,7 +78,14 @@ function showPostOptions(post, source = '') {
   $('copyPost').onclick = null;
   phone.hidden = !apple;
   link.hidden = apple;
-  if (apple) {
+  if (!native && state.browserProfiles?.includes(post.provider.toLowerCase())) {
+    link.hidden = phone.hidden = $('safariActions').hidden = true;
+    link.removeAttribute('href');
+    phone.removeAttribute('href');
+    $('postTitle').textContent = 'Check your saved browser';
+    $('postDescription').textContent = 'If ' + post.provider + ' needs you to sign in again, reconnect on the server PC.';
+    $('postDetails').textContent = 'A post may also be unavailable or use a protected stream.';
+  } else if (apple) {
     link.removeAttribute('href');
     link.onclick = null;
     $('postTitle').textContent = 'Save in Safari';
@@ -159,10 +166,14 @@ function submitSource(pasted = false) {
     if (pasted) {
       clearPostHelp();
       const epoch = accountEpoch();
+      const paired = state.browserProfiles?.includes(post.provider.toLowerCase());
+      $('postLookupInfo').textContent = paired ? 'Tap the arrow to check this post in your saved ' + post.provider + ' browser on the server PC.' : 'Tap the arrow to check this post on the Vortex server.';
+      $('privateOptions').textContent = paired ? 'Manage saved browser' : 'Private post? Save in Safari';
       $('postHint').hidden = false;
       $('privateOptions').onclick = () => {
-        if (epoch === accountEpoch() && user() && !$('postHint').hidden && $('sourceInput').value.trim() === input)
-          showPostOptions(post, input);
+        if (epoch !== accountEpoch() || !user() || $('postHint').hidden || $('sourceInput').value.trim() !== input) return;
+        if (paired) openBrowserSettings(post.provider.toLowerCase());
+        else showPostOptions(post, input);
       };
       return;
     }
@@ -172,7 +183,7 @@ function submitSource(pasted = false) {
   } else if (!pasted || safeURL(input)) void inspect(input);
 }
 function offerPostHelp(input, message, prompt) {
-  const post = vortexRestrictedPost(input, message);
+  const post = /saved browser|connected browser/i.test(message) ? vortexPost(input) : vortexRestrictedPost(input, message);
   if (!post || !user()) return;
   $('postHelp').hidden = false;
   $('postHelp').textContent = post.provider + ' video options';
@@ -201,6 +212,7 @@ function settleAuth(identity) {
 }
 async function accountChanged(identity) {
   resetBrowserDialog();
+  state.browserProfiles = [];
   clearPostHelp();
   state.memberUID='';$('application').inert=true;$('application').hidden=true;$('authRestoring').hidden=false;
   resetMoisesHandoff();
@@ -323,7 +335,9 @@ async function browserSettings(method = 'GET') {
       codeExpiry = setTimeout(() => { if (current()) void browserSettings(); }, 600000);
       return;
     }
-    const paired = method === 'GET' && result.linked?.includes(provider);
+    if (method === 'GET') state.browserProfiles = Array.isArray(result.linked) ? result.linked : [];
+    else state.browserProfiles = (state.browserProfiles || []).filter(p => p !== provider);
+    const paired = state.browserProfiles.includes(provider);
     $('browserPair').textContent = paired ? 'Reconnect ' + name : 'Get pairing code';
     $('browserDisconnect').hidden = !paired;
     $('browserStatus').textContent = paired
@@ -404,6 +418,7 @@ async function refresh() {
     if (!state.olderLoaded) state.cursor = data.nextCursor || null;
     $('loadOlder').hidden = !state.cursor;
     $('connectionStatus').textContent = 'Connected to FUPCJ Server'; $('connectionStatus').classList.remove('offline');
+    state.browserProfiles = Array.isArray(data.browserProfiles) ? data.browserProfiles : [];
     showServerVersion(data.vortexVersion, true);
     applyInspection(); renderJobs(); renderProcessing(); checkAutoSaves(); renderDownloadStatus();
   } catch (error) {

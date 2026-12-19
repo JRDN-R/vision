@@ -93,16 +93,25 @@ def pair():
     if input('Only continue for your own Vortex account. Type YES to proceed: ').strip() != 'YES':
         return False
     profile = ROOT / secrets.token_hex(16)
+    temp = file.with_suffix('.tmp')
+    secret = None
     try:
         login(profile, provider)
         secret = exchange('connect', code)['secret']
         protected = protect(json.dumps({'secret':secret, 'folder':profile.name}).encode('ascii'))
-        temp = file.with_suffix('.tmp')
         temp.write_bytes(protected)
         if file.exists():
             forget(provider)
         temp.replace(file)
     except BaseException:
+        # Don't leave an apparently connected account if saving the new
+        # browser failed after redemption.
+        if secret:
+            try:
+                exchange('disconnect', secret)
+            except (OSError, ValueError, http.client.HTTPException):
+                print('Disconnect this provider from Saved browsers before retrying.')
+        temp.unlink(missing_ok=True)
         shutil.rmtree(profile, ignore_errors=True)
         raise
     print(provider.capitalize(), 'paired. Return to Vortex and paste a post link.')

@@ -23,7 +23,7 @@ def _https(value, limit):
 def meta_post(value):
     """Accept post routes only. Drop every parameter except the post identity."""
     p = _https(value, 2048)
-    if not p:
+    if not p or any(part in ('.', '..') for part in p.path.split('/')):
         return None
     base = 'https://' + p.hostname + p.path
     if p.hostname in ('instagram.com', 'www.instagram.com', 'm.instagram.com'):
@@ -60,6 +60,8 @@ def media_url(value):
         key = key.lower().replace('_', '').replace('-', '')
         if key in ('bytestart', 'byteend', 'byterange', 'startbyte', 'endbyte', 'range', 'bytes',
                    'seg', 'segment', 'chunk', 'frag', 'fragment', 'dash', 'manifest'):
+            return ''
+        if key in ('tag', 'format', 'type', 'mime', 'quality') and re.search(r'dash|hls|audio|video[_-]?only', item, re.I):
             return ''
         if key == 'efg':
             # A DASH track can have the same extension as a progressive file.
