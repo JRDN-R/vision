@@ -353,57 +353,89 @@ test('iPhone browser handoff prefills only a post, never a signed playback URL o
   const link = h.node('postInPhone');
   assert.equal(link.hidden, false);
   assert.equal(link.href, 'visionapp://downloads?post=' + encodeURIComponent(post));
-  assert.match(h.node('postDescription').textContent, /Share → Vortex → Save to Files/);
-  assert.equal(h.node('postPublic').hidden, true);
-  assert.equal(h.node('postPublic').onclick, null);
+  assert.match(h.node('postDescription').textContent, /Share → Vortex Safari/);
+  assert.match(h.node('postDetails').textContent, /No Vision app needed/);
+  assert.equal(h.node('postNativeOptions').open, false);
+  assert.equal(h.node('openPost').hidden, true);
+  assert.equal(h.node('openPost').onclick, null);
   assert.equal(h.calls.length, 0);
   h.evaluate('clearPostHelp()');
   assert.equal(link.hidden, true);
 });
 
-test('iPhone paste and iPad form submission offer Safari Share before any server job', async () => {
-  for (const [paste, post] of [[true, 'https://www.facebook.com/share/v/Abcd/'], [false, 'https://www.instagram.com/reel/xyz/']]) {
-    const h = harness({ios:paste});
-    if (!paste) Object.assign(h.sandbox.navigator, {userAgent:'Macintosh',platform:'MacIntel',maxTouchPoints:5});
+test('Safari only copies the sanitized post following a tap, with a manual fallback', async () => {
+  const h = harness({ios:true}), copied = [];
+  h.sandbox.navigator.clipboard = {writeText: async url=>copied.push(url)};
+  const post = 'https://www.facebook.com/share/v/abc/';
+  h.node('sourceInput').value = post + '?tracking=extra';
+  h.evaluate('submitSource(true)');
+  h.node('privateOptions').onclick();
+  assert.deepEqual(copied, []);
+  await h.node('copyPost').onclick();
+  assert.deepEqual(copied, [post]);
+  assert.equal(h.node('postCopyFallback').hidden, true);
+  delete h.sandbox.navigator.clipboard;
+  const fallback = h.node('postCopyFallback');
+  fallback.focus = fallback.select = () => {};
+  await h.node('copyPost').onclick();
+  assert.equal(fallback.hidden, false);
+  assert.equal(fallback.value, post);
+  assert.equal(h.calls.length, 0);
+  h.evaluate('clearPostHelp()');
+  assert.equal(fallback.value, '');
+  assert.equal(h.node('copyPost').onclick, null);
+});
+
+test('iPhone and iPad paste stays on Vortex and Enter looks up only the clean post', async () => {
+  for (const [phone, post] of [[true, 'https://www.facebook.com/share/v/Abcd/'], [false, 'https://www.instagram.com/reel/xyz/']]) {
+    const h = harness({ios:phone});
+    if (!phone) Object.assign(h.sandbox.navigator, {userAgent:'Macintosh',platform:'MacIntel',maxTouchPoints:5});
     h.node('sourceInput').value = post + '?igsh=tracking';
-    if (paste) h.evaluate('submitSource(true)');
-    else h.node('sourceForm').onsubmit({preventDefault(){}});
-    assert.equal(h.node('postDialog').open, true);
-    assert.match(h.node('postDescription').textContent, /Share → Vortex → Save to Files/);
-    assert.match(h.node('postDetails').textContent, /updated Vision app/);
-    assert.equal(h.node('openPost').href, post);
-    assert.equal(h.node('postInPhone').href, 'visionapp://downloads?post=' + encodeURIComponent(post));
-    assert.equal(h.node('postPublic').hidden, false);
-    for (const id of ['openPost', 'postInPhone']) h.node(id).onclick({preventDefault:()=>assert.fail('link should open')});
+    h.evaluate('submitSource(true)');
+    assert.ok(!h.node('postDialog').open);
+    assert.equal(h.node('postHint').hidden, false);
     assert.equal(h.calls.length, 0);
     assert.equal(h.launched.length, 0);
-    const lookup = h.node('postPublic').onclick;
-    lookup();
+    h.node('sourceForm').onsubmit({preventDefault(){}});
     await tick();
-    lookup();
-    assert.equal(h.node('postDialog').open, false);
+    assert.ok(!h.node('postDialog').open);
+    assert.equal(h.node('postHint').hidden, true);
     assert.equal(h.calls.length, 1);
     assert.equal(h.calls[0].options.body.input, post);
     assert.equal(h.calls[0].options.body.kind, 'inspect');
+    assert.equal(h.node('sourceInput').value, post);
   }
 });
 
-test('closed, edited and account-switched Safari choices cannot submit a stale post', () => {
+test('an explicit private choice never launches the social app or queues a request', () => {
   for (const change of ['close','edit','account']) {
     const h = harness({ios:true});
-    h.node('sourceInput').value = 'https://facebook.com/watch/?v=123';
+    const url = 'https://facebook.com/watch/?v=123';
+    h.node('sourceInput').value = url;
     h.evaluate('submitSource(true)');
+    h.node('privateOptions').onclick();
+    assert.ok(h.node('postDialog').open);
+    assert.equal(h.node('openPost').hidden,true);
+    assert.equal(h.node('postInPhone').href,'visionapp://downloads?post=' + encodeURIComponent(url));
     if (change === 'close') h.node('postDialog').close();
     if (change === 'edit') h.node('sourceInput').value = 'https://www.instagram.com/reel/zxc/';
     if (change === 'account') h.switchAccount('bob');
-    for (const id of ['openPost', 'postInPhone']) {
-      let blocked = false;
-      h.node(id).onclick({preventDefault(){ blocked = true; }});
-      assert.equal(blocked, true);
-    }
-    h.node('postPublic').onclick();
+    let blocked = false;
+    h.node('postInPhone').onclick({preventDefault(){ blocked = true; }});
+    assert.equal(blocked, true);
     assert.equal(h.calls.length, 0);
+    assert.equal(h.launched.length, 0);
   }
+});
+
+test('generic provider errors do not present a login dialog', () => {
+  const h = harness({ios:true});
+  h.evaluate("offerPostHelp('https://facebook.com/reel/123/', 'Vortex could not retrieve this media.', true)");
+  assert.ok(!h.node('postDialog').open);
+  assert.equal(h.node('postHelp').hidden, false);
+  h.evaluate("offerPostHelp('https://facebook.com/reel/123/', 'The media website requires sign-in for this request.', true)");
+  assert.ok(h.node('postDialog').open);
+  assert.equal(h.node('openPost').hidden,true);
 });
 
 test('ordinary links, desktop and the native app keep automatic paste lookup', async () => {

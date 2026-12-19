@@ -30,14 +30,14 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="icon" type="image/png" href="../vortex_character.png">
-  <link rel="stylesheet" href="../web/vortex/vortex.css?v=1.0.4&amp;rev=moises.2">
+  <link rel="stylesheet" href="../web/vortex/vortex.css?v=1.0.4&amp;rev=safari.2">
   <link rel="stylesheet" href="../web/vortex/sidebar-brand.css?v=1.0.4">
   <link rel="stylesheet" href="../web/vortex/header-lockup.css">
   <script defer src="../web/orientation-lock.js"></script>
   <script defer src="../web/vendor/firebase.js"></script>
   <script defer src="../web/vendor/lottie_svg.min.js"></script>
   <script defer src="../web/vortex-post.js?rev=post.1"></script>
-  <script type="module" src="../web/vortex/app.js?v=1.0.4&amp;rev=safari.1"></script>
+  <script type="module" src="../web/vortex/app.js?v=1.0.4&amp;rev=post.3"></script>
 </head>
 <body>
   <!-- Restore the shared Vision session before deciding whether sign-in is needed. -->
@@ -71,6 +71,10 @@
       </form>
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
+      <div id="postHint" hidden>
+        <p class="fine-print">Tap the arrow to check this post on the Vortex server.</p>
+        <button id="privateOptions" class="text-button" type="button" aria-haspopup="dialog" aria-controls="postDialog">Private post? Save in Safari</button>
+      </div>
       <button id="postHelp" class="text-button" type="button" aria-haspopup="dialog" aria-controls="postDialog" hidden></button>
       <section id="searchResults" class="search-results" aria-label="Search results" hidden><div class="section-heading"><h2>Search results</h2><button id="clearResults" class="text-button" type="button">Close</button></div><div id="resultList"></div><div class="search-footer"><p id="searchStatus" class="fine-print" role="status"></p><button id="loadMoreResults" class="text-button" type="button" hidden>Load more results</button></div></section>
       <section id="selection" class="selection" aria-label="Selected media" hidden>
@@ -125,8 +129,17 @@
     <p id="postDetails" class="fine-print" role="status"></p>
     <div class="action-list">
       <a id="openPost" class="primary action-link" target="_blank" rel="noopener noreferrer"></a>
-      <a id="postInPhone" class="secondary action-link" rel="noreferrer" hidden>Continue in Vision for iPhone</a>
-      <button id="postPublic" class="secondary" type="button" hidden>Try public lookup</button>
+      <div id="safariActions" class="action-list" hidden>
+        <button id="copyPost" type="button" class="primary">Copy post link</button>
+        <input type="text" readonly id="postCopyFallback" aria-label="Post link" hidden>
+        <a class="secondary action-link" id="safariSetup" href="./safari/" target="_blank" rel="noopener noreferrer">Set up Vortex Safari ↗</a>
+        <details id="postNativeOptions">
+          <summary>Have the installed Vision app?</summary>
+          <p class="fine-print">Requires an active app. In Downloads, choose Open privately and sign in there.</p>
+          <a id="postInPhone" class="text-button" rel="noreferrer" hidden>Open in Vision for iPhone</a>
+        </details>
+      </div>
+      <button id="postDismiss" class="secondary close-dialog" type="button">Back to Vortex</button>
     </div>
   </dialog>
   <dialog id="confirmDialog" class="modal"><h2 id="confirmTitle">Are you sure?</h2><p id="confirmDescription" class="fine-print"></p><div class="confirm-actions"><button id="confirmNo" class="secondary" type="button">No</button><button id="confirmYes" class="primary" type="button">Yes</button></div></dialog>

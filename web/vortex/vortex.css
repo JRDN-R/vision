@@ -236,3 +236,12 @@ body::before {
 .download-history-dialog{max-height:80dvh;overflow:auto}
 .download-history-dialog>.icon-button{float:right}
 .download-history-dialog .nav-history{max-height:none;overflow:visible;margin:0}
+
+/* Keep private-post tools separate from the public search. */
+#postHint{padding:12px 5px 0}
+#postHint p{margin:0}
+#postHint .text-button,#postNativeOptions .text-button{font-size:14px}
+#postNativeOptions{padding:4px 0}
+#postNativeOptions summary{padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}
+#postNativeOptions .text-button{display:flex;align-items:center}
+#postCopyFallback{width:100%;min-width:0;font-size:16px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px}

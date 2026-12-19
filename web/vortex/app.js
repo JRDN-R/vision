@@ -36,81 +36,119 @@ function notice(message = '', error = false) { $('notice').textContent = message
 // Keep signed-in playback on the device. The public queue only needs a post.
 function clearPostHelp() {
   state.nativePostJob = null;
+  $('postHint').hidden = true;
+  $('privateOptions').onclick = null;
   $('postHelp').hidden = true;
   $('postHelp').onclick = null;
+  $('copyPost').onclick = null;
+  $('postCopyFallback').value = '';
+  $('postCopyFallback').hidden = true;
+  $('safariActions').hidden = true;
   if ($('postDialog').open) $('postDialog').close();
-  $('openPost').removeAttribute('href');
-  $('openPost').onclick = null;
-  $('postInPhone').removeAttribute('href');
-  $('postInPhone').onclick = null;
-  $('postInPhone').hidden = true;
-  $('postPublic').onclick = null;
-  $('postPublic').hidden = true;
+  for (const id of ['openPost', 'postInPhone']) {
+    $(id).removeAttribute('href');
+    $(id).onclick = null;
+    $(id).hidden = true;
+  }
 }
 function isAppleBrowser() {
   return isAppleMobile() && !window.VisionNative?.isNative && !window.VisionNative?.openVortexPost;
 }
 function showPostOptions(post, source = '') {
-  const dialog = $('postDialog'), link = $('openPost'), epoch = accountEpoch();
+  const dialog = $('postDialog'), link = $('openPost'), phone = $('postInPhone'), epoch = accountEpoch();
   const native = typeof window.VisionNative?.openVortexPost === 'function';
-  const current = () => epoch === accountEpoch() && dialog.open && user() && link.href === post.url &&
+  const current = () => epoch === accountEpoch() && dialog.open && user() &&
     (!source || $('sourceInput').value.trim() === source);
-  $('postTitle').textContent = 'Open this ' + post.provider + ' post?';
-  const phone = $('postInPhone');
-  phone.hidden = !isAppleBrowser();
-  if (!phone.hidden) {
-    $('postDescription').textContent = 'Open the post in Safari, sign in and play the video. On that page, tap Share → Vortex → Save to Files.';
-    $('postDetails').textContent = 'Saving supported videos requires the updated Vision app. If ' + post.provider + ' opens its app, hold the link and choose Open in New Tab.' +
-      (source ? ' “Try public lookup” sends the post link to FUPCJ Server.' : '');
+  $('postTitle').textContent = post.provider + ' video options';
+  // An ordinary provider link can launch the Facebook or Instagram app.
+  // Neither app can hand playback back to this web page.
+  const apple = isAppleBrowser();
+  $('safariActions').hidden = !apple;
+  $('postNativeOptions').open = false;
+  $('postCopyFallback').value = '';
+  $('postCopyFallback').hidden = true;
+  $('copyPost').onclick = null;
+  phone.hidden = !apple;
+  link.hidden = apple;
+  if (apple) {
+    link.removeAttribute('href');
+    link.onclick = null;
+    $('postTitle').textContent = 'Save in Safari';
+    $('postDescription').textContent = 'Paste the post link into Safari’s address bar. Sign in on ' + post.provider + ', play the video, then tap Share → Vortex Safari.';
+    $('postDetails').textContent = 'First time? Set up the Apple shortcut below. No Vision app needed. Supported videos save in Safari, outside Vortex history.';
+    const copy = $('copyPost'), fallback = $('postCopyFallback');
+    copy.textContent = 'Copy post link';
+    const copyLink = async () => {
+      if (!current() || copy.onclick !== copyLink) return;
+      try {
+        await navigator.clipboard.writeText(post.url);
+        if (!current() || copy.onclick !== copyLink) return;
+        copy.textContent = 'Link copied';
+        $('postDetails').textContent = 'After sharing, hold the video link and choose Download Linked File. Only complete video files are supported.';
+      } catch {
+        if (!current() || copy.onclick !== copyLink) return;
+        fallback.value = post.url;
+        fallback.hidden = false;
+        fallback.focus();
+        fallback.select();
+        $('postDetails').textContent = 'Copy the selected link and paste it into Safari’s address bar.';
+      }
+    };
+    copy.onclick = copyLink;
     phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
-    phone.onclick = event => { if (!current()) event.preventDefault(); };
+    phone.onclick = event => {
+      if (!current()) { event.preventDefault(); return; }
+      dialog.close();
+    };
   } else {
     phone.removeAttribute('href');
     phone.onclick = null;
     $('postDescription').textContent = native
       ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
-      : 'Open the post on ' + post.provider + ' and sign in there. Use Download if offered, or ask the person who posted it for the original.';
+      : 'This site can’t use your ' + post.provider + ' login. Check whether the post offers its own download option.';
     $('postDetails').textContent = native
       ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
-      : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
+      : 'Opening the post won’t start a Vortex download.';
+    link.href = post.url;
+    link.textContent = native ? 'Open private viewer' : 'View post on ' + post.provider + ' ↗';
+    link.onclick = event => {
+      if (!current() || link.href !== post.url) { event.preventDefault(); return; }
+      vortexOpenPost(post, event, message => {
+        if (current()) $('postDetails').textContent = message;
+      });
+    };
   }
-  $('postPublic').hidden = !source;
-  $('postPublic').onclick = source ? () => {
-    if (!current()) return;
-    if (state.pending) {
-      $('postDetails').textContent = 'Another lookup is starting. Wait a moment and try public lookup again.';
-      return;
-    }
-    $('sourceInput').value = post.url;
-    void inspect(post.url);
-  } : null;
-  link.href = post.url;
-  link.textContent = native ? 'Open private viewer' : 'Open on ' + post.provider + ' ↗';
-  link.onclick = event => {
-    if (!current()) { event.preventDefault(); return; }
-    vortexOpenPost(post, event, message => {
-      if (current()) $('postDetails').textContent = message;
-    });
-  };
   if (!dialog.open) dialog.showModal();
 }
-// Pasting usually starts an inspection automatically. In Safari let the
-// viewer choose a local route before sharing the post with the public worker.
+// A paste alone must not send a potentially private post to the worker.
+// The arrow / Enter explicitly checks it without opening another app.
 function submitSource(pasted = false) {
   const input = $('sourceInput').value.trim();
   const post = isAppleBrowser() && vortexPost(input);
   if (post && user()) {
-    clearPostHelp();
-    showPostOptions(post, input);
+    if (pasted) {
+      clearPostHelp();
+      const epoch = accountEpoch();
+      $('postHint').hidden = false;
+      $('privateOptions').onclick = () => {
+        if (epoch === accountEpoch() && user() && !$('postHint').hidden && $('sourceInput').value.trim() === input)
+          showPostOptions(post, input);
+      };
+      return;
+    }
+    if (state.pending) return;
+    $('sourceInput').value = post.url;
+    void inspect(post.url);
   } else if (!pasted || safeURL(input)) void inspect(input);
 }
 function offerPostHelp(input, message, prompt) {
   const post = vortexRestrictedPost(input, message);
   if (!post || !user()) return;
   $('postHelp').hidden = false;
-  $('postHelp').textContent = 'Open ' + post.provider + ' post';
+  $('postHelp').textContent = post.provider + ' video options';
   $('postHelp').onclick = () => showPostOptions(post);
-  if (prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]')) showPostOptions(post);
+  const needsLogin = /sign[ -]?in|signed[ -]in|log[ -]?in|private (?:account|post|video|media)|friends[ -]only|authentication required/i.test(message);
+  if (prompt && needsLogin && !document.hidden && !state.menu && !document.querySelector('dialog[open]')) showPostOptions(post);
 }
 // Web and Windows deployments are independent; never infer the server release
 // from the menu label or keep a previously connected server's version on error.
@@ -1020,7 +1058,7 @@ async function openActions(id) {
   updateReexportOptions(job);
   const post = job.status === 'error' && vortexRestrictedPost(job.input, job.error);
   $('postAction').hidden = !post;
-  $('postAction').textContent = post ? 'Open ' + post.provider + ' post' : '';
+  $('postAction').textContent = post ? post.provider + ' video options' : '';
   $('postAction').onclick = post ? () => showPostOptions(post) : null;
   $('actionTitle').textContent = titleFor(job); $('actionStatus').textContent = job.error || job.phase || '';
   $('saveFile').hidden = true; $('saveFile').removeAttribute('href'); $('shareFile').hidden = true; $('shareFile').disabled = false; $('shareFile').textContent = 'Prepare to share';

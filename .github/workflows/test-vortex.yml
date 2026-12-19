@@ -92,6 +92,18 @@ jobs:
           python-version: '3.13'
       - name: Full pinned Cobalt stack, real host ingress and egress firewall
         run: python tests/test_vortex_service_stack.py -v
+  safari:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install playwright==1.66.1
+      - run: python -m playwright install --with-deps webkit
+      - name: Test the Vortex Safari shortcut and setup guide in WebKit
+        run: python tests/vortex-safari-webkit.py
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15

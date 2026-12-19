@@ -40,14 +40,17 @@ not need its engines or Docker services reinstalled. The updater includes
 
 ## Facebook or Instagram sign-in
 
-In iPhone Safari, paste the post in Vortex and choose whether to open it
-privately or send it for public lookup. On a playing post, use Safari's
-**Share → Vortex → Save to Files** with the updated iOS app installed.
-Safari sends the playback address to the local extension for this transfer.
-The public queue receives no playback address or Safari sign-in data.
+On iPhone, the arrow looks up the post on the public worker. The private
+option lets you copy the clean post link into Safari instead. Set up
+[Vortex Safari](https://jrdn-r.github.io/vision/vortex/safari/) once in Apple
+Shortcuts. On the playing post, choose **Share → Vortex Safari**. If a direct
+video link appears, hold it and select **Download Linked File**.
+This works independently of the installed Vision app. **Share → Vortex** is
+a separate extension that requires the signed iPhone build.
+Neither route sends the signed playback address or login to the worker.
 
 When a public post lookup or download fails because the server cannot access the
-media, Vortex offers to open the original post. The [updated iPhone viewer](../ios/README.md#private-facebook-videos-and-instagram-reels)
+media, Vortex offers recovery options. The [updated iPhone viewer](../ios/README.md#private-facebook-videos-and-instagram-reels)
 can save a supported video on the device during signed-in playback. Ordinary
 browser tabs can use the site's own download option where available. The
 Vision board can import a saved video after you explicitly select it and
