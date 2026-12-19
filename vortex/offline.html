@@ -369,6 +369,7 @@ body::before {
   
   
   
+  
 </head>
 <body>
   <!-- Restore the shared Vision session before deciding whether sign-in is needed. -->
@@ -402,6 +403,7 @@ body::before {
       </form>
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
+      <button id="postHelp" class="text-button" type="button" aria-haspopup="dialog" aria-controls="postDialog" hidden></button>
       <section id="searchResults" class="search-results" aria-label="Search results" hidden><div class="section-heading"><h2>Search results</h2><button id="clearResults" class="text-button" type="button">Close</button></div><div id="resultList"></div><div class="search-footer"><p id="searchStatus" class="fine-print" role="status"></p><button id="loadMoreResults" class="text-button" type="button" hidden>Load more results</button></div></section>
       <section id="selection" class="selection" aria-label="Selected media" hidden>
         <div class="selection-summary"><a id="selectionSourceLink" class="source-thumbnail" target="_blank" rel="noopener noreferrer" aria-label="Open original source in a new tab"><img id="selectionImage" alt="" hidden></a><div><h1 id="selectionTitle"></h1><p id="selectionSource"></p></div></div>
@@ -448,7 +450,17 @@ body::before {
   </div>
 
   <dialog id="accountDialog" class="modal"><div class="modal-heading"><h2>Your account</h2><button class="icon-button close-dialog" type="button" aria-label="Close account">×</button></div><p id="accountName"></p><p id="accountEmail" class="fine-print"></p><p class="fine-print">Your media and history belong to this account.</p><p id="serverVersion" class="fine-print">Vortex server version unavailable.</p><button id="accountSignOut" class="secondary" type="button">Sign out</button></dialog>
-  <dialog id="actionDialog" class="modal action-dialog"><div class="modal-heading"><h2 id="actionTitle">Media actions</h2><button class="icon-button close-dialog" type="button" aria-label="Close media actions">×</button></div><p id="actionStatus" class="fine-print" role="status"></p><div class="action-list"><a id="saveFile" class="primary action-link" hidden>Download</a><button id="shareFile" class="secondary" type="button" hidden>Prepare to share</button><button id="retryJob" class="secondary" type="button" aria-expanded="false" aria-controls="reexportPanel" hidden>Re-export · change format</button><section id="reexportPanel" class="reexport-panel" aria-label="Re-export options" hidden><p class="fine-print">Create a new export from the original source. Your existing file stays unchanged.</p><label id="reexportModeRow" class="reexport-field"><span>Media type</span><select id="reexportMode"><option value="video">Video</option><option value="audio">Audio only</option></select></label><label id="reexportFormatRow" class="reexport-field"><span>File format</span><select id="reexportFormat"></select></label><label id="reexportQualityRow" class="reexport-field"><span>Quality</span><select id="reexportQuality"><option value="small">Small</option><option value="balanced">Balanced</option><option value="max">Max</option></select></label><button id="reexportSubmit" class="primary" type="button">Queue re-export</button></section><button id="cancelJob" class="secondary" type="button" hidden>Cancel download</button><button id="deleteJob" class="danger" type="button">Delete</button></div></dialog>
+  <dialog id="actionDialog" class="modal action-dialog"><div class="modal-heading"><h2 id="actionTitle">Media actions</h2><button class="icon-button close-dialog" type="button" aria-label="Close media actions">×</button></div><p id="actionStatus" class="fine-print" role="status"></p><div class="action-list"><button id="postAction" class="primary" type="button" aria-haspopup="dialog" aria-controls="postDialog" hidden></button><a id="saveFile" class="primary action-link" hidden>Download</a><button id="shareFile" class="secondary" type="button" hidden>Prepare to share</button><button id="retryJob" class="secondary" type="button" aria-expanded="false" aria-controls="reexportPanel" hidden>Re-export · change format</button><section id="reexportPanel" class="reexport-panel" aria-label="Re-export options" hidden><p class="fine-print">Create a new export from the original source. Your existing file stays unchanged.</p><label id="reexportModeRow" class="reexport-field"><span>Media type</span><select id="reexportMode"><option value="video">Video</option><option value="audio">Audio only</option></select></label><label id="reexportFormatRow" class="reexport-field"><span>File format</span><select id="reexportFormat"></select></label><label id="reexportQualityRow" class="reexport-field"><span>Quality</span><select id="reexportQuality"><option value="small">Small</option><option value="balanced">Balanced</option><option value="max">Max</option></select></label><button id="reexportSubmit" class="primary" type="button">Queue re-export</button></section><button id="cancelJob" class="secondary" type="button" hidden>Cancel download</button><button id="deleteJob" class="danger" type="button">Delete</button></div></dialog>
+  <dialog id="postDialog" class="modal" aria-labelledby="postTitle" aria-describedby="postDescription">
+    <div class="modal-heading"><h2 id="postTitle"></h2><button class="icon-button close-dialog" type="button" aria-label="Close post options">×</button></div>
+    <p id="postDescription"></p>
+    <p id="postDetails" class="fine-print" role="status"></p>
+    <div class="action-list">
+      <a id="openPost" class="primary action-link" target="_blank" rel="noopener noreferrer"></a>
+      <a id="postInPhone" class="secondary action-link" rel="noreferrer" hidden>Continue in Vision for iPhone</a>
+      <button id="postPublic" class="secondary" type="button" hidden>Try public lookup</button>
+    </div>
+  </dialog>
   <dialog id="confirmDialog" class="modal"><h2 id="confirmTitle">Are you sure?</h2><p id="confirmDescription" class="fine-print"></p><div class="confirm-actions"><button id="confirmNo" class="secondary" type="button">No</button><button id="confirmYes" class="primary" type="button">Yes</button></div></dialog>
   <dialog id="moisesSetupDialog" class="modal moises-setup-dialog" aria-labelledby="moisesSetupTitle">
     <div class="modal-heading"><h2 id="moisesSetupTitle">Open in Moises</h2><button class="icon-button close-dialog" type="button" aria-label="Close shortcut setup">×</button></div>
@@ -2869,6 +2881,57 @@ body::before {
  }
  window.MobileMenuSwipe = {install};
 })();
+</script><script>// Shared by the portable board and Vortex. Only known post routes can launch
+// the viewer. Never use an extractor's error text or redirect as a link.
+function vortexPost(input) {
+  const raw = String(input || '').trim();
+  if (!raw || raw.length > 2048 || /[\s\\\u0000-\u001f\u007f]/.test(raw)) return null;
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw.replace(/^\/\//, '')); }
+  catch { return null; }
+  if (url.username || url.password || url.port || !['http:', 'https:'].includes(url.protocol)) return null;
+  const host = url.hostname, path = url.pathname;
+  const instagram = /^(?:www\.|m\.)?instagram\.com$/.test(host);
+  const facebook = /^(?:www\.|m\.|mbasic\.)?facebook\.com$/.test(host);
+  const clean = new URL('https://' + host + path);
+  if (instagram) {
+    if (!/^\/(?:[\w.]+\/)?(?:reels?|p|tv)\/[\w-]+\/?$/.test(path) &&
+        !/^\/share\/(?:reel\/)?[\w-]+\/?$/.test(path)) return null;
+  } else if (host === 'fb.watch') {
+    if (!/^\/[\w-]+\/?$/.test(path)) return null;
+  } else if (facebook) {
+    // Keep identifying parameters only. In particular, never open a supplied
+    // login URL, OAuth callback, redirector, or tracking query.
+    if (/^\/(?:watch|video\.php|watch\/live)\/?$/.test(path)) {
+      const id = url.searchParams.get('v');
+      if (!/^\d+$/.test(id || '')) return null;
+      clean.searchParams.set('v', id);
+    } else if (/^\/(?:story|permalink)\.php$/.test(path)) {
+      for (const key of ['story_fbid', 'id']) {
+        const value = url.searchParams.get(key);
+        if (!/^[\w-]+$/.test(value || '')) return null;
+        clean.searchParams.set(key, value);
+      }
+    } else if (!/^\/(?:share\/(?:[vrp]\/)?[\w-]+|reels?\/\d+|(?:[\w.]+\/)?(?:videos|posts)\/(?:[\w.-]+\/)?[\w-]+|groups\/[\w.]+\/(?:posts|permalink)\/[\w-]+)\/?$/.test(path)) return null;
+  } else return null;
+  return {provider: instagram ? 'Instagram' : 'Facebook', url: clean.href};
+}
+
+function vortexRestrictedPost(input, error) {
+  // Read completed source failures only. A Vision account error, a rate
+  // limit, DRM or an unrelated network failure isn't a provider login.
+  if (typeof error !== 'string' || /drm|protected stream|rate.limit|limiting requests|vision account|firebase|session could not be verified/i.test(error)) return null;
+  if (!/sign[ -]?in|signed[ -]in|log[ -]?in|private (?:account|post|video|media)|friends[ -]only|authentication required|denied this server access|requires verification|could not retrieve this media|did not return public media|no public (?:gallery )?media/i.test(error)) return null;
+  return vortexPost(input);
+}
+
+function vortexOpenPost(post, event, onError) {
+  if (typeof window.VisionNative?.openVortexPost !== 'function') return;
+  event.preventDefault();
+  const fail = () => onError('Could not open the private viewer. Check your Vision account and try again.');
+  try { Promise.resolve(window.VisionNative.openVortexPost(post.url)).catch(fail); }
+  catch { fail(); }
+}
 </script><script type="module">const {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} = (function(){
 // Same Firebase app name and local persistence as web/auth.js. That module is
 // board-bound; this small adapter deliberately does not load the Vision board.
@@ -3008,6 +3071,85 @@ function expiryLabel(value) { const remaining = seconds(value) - Date.now(); if 
 function sourceLabel(media) { if (media?.source) return String(media.source); try { return new URL(media?.url).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function titleFor(job) { return job.media?.title || job.title || (job.kind === 'inspect' ? 'Finding media' : job.input) || 'Media download'; }
 function notice(message = '', error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
+// Keep signed-in playback on the device. The public queue only needs a post.
+function clearPostHelp() {
+  state.nativePostJob = null;
+  $('postHelp').hidden = true;
+  $('postHelp').onclick = null;
+  if ($('postDialog').open) $('postDialog').close();
+  $('openPost').removeAttribute('href');
+  $('openPost').onclick = null;
+  $('postInPhone').removeAttribute('href');
+  $('postInPhone').onclick = null;
+  $('postInPhone').hidden = true;
+  $('postPublic').onclick = null;
+  $('postPublic').hidden = true;
+}
+function isAppleBrowser() {
+  return isAppleMobile() && !window.VisionNative?.isNative && !window.VisionNative?.openVortexPost;
+}
+function showPostOptions(post, source = '') {
+  const dialog = $('postDialog'), link = $('openPost'), epoch = accountEpoch();
+  const native = typeof window.VisionNative?.openVortexPost === 'function';
+  const current = () => epoch === accountEpoch() && dialog.open && user() && link.href === post.url &&
+    (!source || $('sourceInput').value.trim() === source);
+  $('postTitle').textContent = 'Open this ' + post.provider + ' post?';
+  const phone = $('postInPhone');
+  phone.hidden = !isAppleBrowser();
+  if (!phone.hidden) {
+    $('postDescription').textContent = 'Open the post in Safari, sign in and play the video. On that page, tap Share → Vortex → Save to Files.';
+    $('postDetails').textContent = 'Saving supported videos requires the updated Vision app. If ' + post.provider + ' opens its app, hold the link and choose Open in New Tab.' +
+      (source ? ' “Try public lookup” sends the post link to FUPCJ Server.' : '');
+    phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
+    phone.onclick = event => { if (!current()) event.preventDefault(); };
+  } else {
+    phone.removeAttribute('href');
+    phone.onclick = null;
+    $('postDescription').textContent = native
+      ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
+      : 'Open the post on ' + post.provider + ' and sign in there. Use Download if offered, or ask the person who posted it for the original.';
+    $('postDetails').textContent = native
+      ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
+      : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
+  }
+  $('postPublic').hidden = !source;
+  $('postPublic').onclick = source ? () => {
+    if (!current()) return;
+    if (state.pending) {
+      $('postDetails').textContent = 'Another lookup is starting. Wait a moment and try public lookup again.';
+      return;
+    }
+    $('sourceInput').value = post.url;
+    void inspect(post.url);
+  } : null;
+  link.href = post.url;
+  link.textContent = native ? 'Open private viewer' : 'Open on ' + post.provider + ' ↗';
+  link.onclick = event => {
+    if (!current()) { event.preventDefault(); return; }
+    vortexOpenPost(post, event, message => {
+      if (current()) $('postDetails').textContent = message;
+    });
+  };
+  if (!dialog.open) dialog.showModal();
+}
+// Pasting usually starts an inspection automatically. In Safari let the
+// viewer choose a local route before sharing the post with the public worker.
+function submitSource(pasted = false) {
+  const input = $('sourceInput').value.trim();
+  const post = isAppleBrowser() && vortexPost(input);
+  if (post && user()) {
+    clearPostHelp();
+    showPostOptions(post, input);
+  } else if (!pasted || safeURL(input)) void inspect(input);
+}
+function offerPostHelp(input, message, prompt) {
+  const post = vortexRestrictedPost(input, message);
+  if (!post || !user()) return;
+  $('postHelp').hidden = false;
+  $('postHelp').textContent = 'Open ' + post.provider + ' post';
+  $('postHelp').onclick = () => showPostOptions(post);
+  if (prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]')) showPostOptions(post);
+}
 // Web and Windows deployments are independent; never infer the server release
 // from the menu label or keep a previously connected server's version on error.
 function showServerVersion(value, connected = false) {
@@ -3028,6 +3170,7 @@ function settleAuth(identity) {
   $('application').removeAttribute('aria-busy');
 }
 async function accountChanged(identity) {
+  clearPostHelp();
   state.memberUID='';$('application').inert=true;$('application').hidden=true;$('authRestoring').hidden=false;
   resetMoisesHandoff();
   state.lookupGeneration++; resetSearch(); state.downloadMode = 'video'; state.videoFormat = 'mp4'; state.audioFormat = 'm4a';
@@ -3195,6 +3338,7 @@ async function submitJob(kind, input, quality = state.quality, options = {}) {
 async function inspect(input = $('sourceInput').value.trim(), {background = false, append = false, searchPage = 0} = {}) {
   if (!input || state.pending || !user()) return;
   const epoch = accountEpoch(), previous = getJob(state.inspectId), quality = state.quality, generation = ++state.lookupGeneration;
+  clearPostHelp();
   state.pending = true; state.appliedInspect = ''; state.inspectId = ''; state.inspectInput = ''; state.quietInspection = background;
   if (!append) resetSearch();
   state.appendSearch = append;
@@ -3265,6 +3409,10 @@ function applyInspection() {
     state.appliedInspect = receipt;
     const message = job.error || (job.status === 'cancelled' ? 'Media lookup cancelled.' : 'This lookup is no longer available. Search again.');
     if (state.appendSearch) searchFailure(message); else notice(message, job.status === 'error');
+    const input = $('sourceInput').value.trim();
+    if (job.status === 'error' && (input === state.inspectInput || input === job.input || (!input && !state.inspectInput))) {
+      offerPostHelp(state.inspectInput || job.input, message, !!state.inspectInput && !state.quietInspection);
+    }
   }
 }
 function resetSearch() {
@@ -3425,6 +3573,7 @@ async function flushDownloadQueue() {
     const job = await submitJob('download', intent.input, intent.quality, intent.options);
     if (epoch !== accountEpoch()) return;
     if (window.VisionNative?.isNative && intent.delivery === 'save') {
+      if (!intent.fromRetry && vortexPost(intent.input)) state.nativePostJob = {id:job.id, key:intent.key, input:intent.input};
       await window.VisionNative.adoptVortexJob(job.id);
       if (epoch !== accountEpoch()) return;
       notice('Download accepted. Vision is transferring it in the background. Videos save to Photos when access is enabled; audio asks for a Files destination in Downloads.');
@@ -3468,6 +3617,12 @@ function validateTicketURL(job, ticket) {
 }
 function checkAutoSaves() {
   if (document.hidden) return; // Browser downloads should not fire from hidden tabs.
+  // Native transfers use the iPhone download manager, outside autoSaveJobs.
+  const watched = state.nativePostJob, sourceJob = watched && getJob(watched.id);
+  if (sourceJob && !ACTIVE.has(sourceJob.status)) {
+    state.nativePostJob = null;
+    if (sourceJob.status === 'error' && watched.key === currentDownloadKey()) offerPostHelp(watched.input, sourceJob.error, true);
+  }
   for (const [id, intent] of state.autoSaveJobs) {
     if (intent.delivering) continue;
     const job = getJob(id);
@@ -3502,6 +3657,7 @@ function checkAutoSaves() {
       state.autoSaveJobs.delete(id);
       state.downloadError = job.error || (job.status === 'complete' ? 'File was not available to save.' : 'Download ' + job.status + '.');
       notice('Automatic download was not started: ' + state.downloadError, true);
+      if (job.status === 'error' && currentDownloadKey() === intent.key) offerPostHelp(intent.input, job.error, true);
       if (intent.delivery === 'moises' && currentDownloadKey() === intent.key) moisesNotice(state.downloadError, true);
       renderDownloadStatus();
     }
@@ -3513,11 +3669,11 @@ function moisesNotice(message = '', error = false) {
   status.textContent = message; status.hidden = !message; status.classList.toggle('error', error);
 }
 function moisesEligibleMedia() { return ['audio', 'video'].includes(state.selected?.mediaType); }
-function moisesUsesShortcut() {
+function isAppleMobile() {
   return /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 function moisesReadyMessage() {
-  return moisesUsesShortcut() ? 'File ready. Tap Open in Moises to run your shortcut.' : 'File ready. Tap Open in Moises to prepare it for sharing, or save it below.';
+  return isAppleMobile() ? 'File ready. Tap Open in Moises to run your shortcut.' : 'File ready. Tap Open in Moises to prepare it for sharing, or save it below.';
 }
 function resetMoisesHandoff() {
   state.moisesPreparing?.controller.abort();
@@ -3541,11 +3697,11 @@ function renderMoisesControl() {
   button.hidden = !moisesEligibleMedia();
   button.disabled = !!(state.moisesPreparing || state.moisesSharing || state.moisesShortcutRequest);
   if (button.disabled) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
-  $('moisesSetupButton').hidden = button.hidden || !moisesUsesShortcut();
+  $('moisesSetupButton').hidden = button.hidden || !isAppleMobile();
   $('moisesSetupButton').textContent = state.moisesShortcutConfigured ? 'Shortcut setup / help' : 'Set up iPhone shortcut';
 }
 async function openInMoises() {
-  if (moisesUsesShortcut()) return openMoisesShortcut();
+  if (isAppleMobile()) return openMoisesShortcut();
   return shareMoisesFile();
 }
 function showMoisesSetup() { $('moisesSetupDialog').showModal(); }
@@ -3901,6 +4057,10 @@ async function openActions(id) {
   $('reexportMode').value = job.media?.mediaType === 'audio' || job.downloadMode === 'audio' ? 'audio' : 'video';
   $('reexportQuality').value = ['small', 'balanced', 'max'].includes(job.quality) ? job.quality : 'balanced';
   updateReexportOptions(job);
+  const post = job.status === 'error' && vortexRestrictedPost(job.input, job.error);
+  $('postAction').hidden = !post;
+  $('postAction').textContent = post ? 'Open ' + post.provider + ' post' : '';
+  $('postAction').onclick = post ? () => showPostOptions(post) : null;
   $('actionTitle').textContent = titleFor(job); $('actionStatus').textContent = job.error || job.phase || '';
   $('saveFile').hidden = true; $('saveFile').removeAttribute('href'); $('shareFile').hidden = true; $('shareFile').disabled = false; $('shareFile').textContent = 'Prepare to share';
   $('retryJob').hidden = ACTIVE.has(job.status) || job.kind === 'inspect' || !safeURL(job.media?.url || job.input); $('cancelJob').hidden = !ACTIVE.has(job.status); $('cancelJob').textContent = job.kind === 'inspect' ? 'Cancel lookup' : 'Cancel download';
@@ -3966,8 +4126,9 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
   if (event.key === 'Tab') { const elements = [...$('navigation').querySelectorAll('a,button')], first = elements[0], last = elements.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }
 });
-$('sourceForm').onsubmit = event => { event.preventDefault(); void inspect(); };
-$('sourceInput').addEventListener('paste', () => { setTimeout(() => { const value = $('sourceInput').value.trim(); if (safeURL(value)) void inspect(value); }, 0); });
+$('sourceForm').onsubmit = event => { event.preventDefault(); submitSource(); };
+$('sourceInput').addEventListener('paste', () => { setTimeout(() => submitSource(true), 0); });
+$('sourceInput').addEventListener('input', clearPostHelp);
 $('sourceInput').addEventListener('input', () => { if (state.searchQuery && $('sourceInput').value.trim() !== state.searchQuery) { resetSearch(); $('searchResults').hidden = true; } if (state.selected && $('sourceInput').value.trim() !== state.selected.url) { clearTimeout(state.qualityTimer); discardQueuedDownload(); finishQualityRefresh(); state.selected = null; $('selection').hidden = true; renderDownloadStatus(); } });
 $('clearResults').onclick = () => { state.lookupGeneration++; state.pending = false; $('sourceSubmit').disabled = false; resetSearch(); rememberInspection(''); $('searchResults').hidden = true; };
 $('loadMoreResults').onclick = () => void loadMoreResults();
