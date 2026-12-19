@@ -42,6 +42,8 @@ function clearPostHelp() {
   if ($('postDialog').open) $('postDialog').close();
   $('openPost').removeAttribute('href');
   $('openPost').onclick = null;
+  $('postInPhone').removeAttribute('href');
+  $('postInPhone').hidden = true;
 }
 function showPostOptions(post) {
   const dialog = $('postDialog'), link = $('openPost'), epoch = accountEpoch();
@@ -53,6 +55,10 @@ function showPostOptions(post) {
   $('postDetails').textContent = native
     ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
     : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
+  const phone = $('postInPhone');
+  phone.hidden = !isAppleMobile() || !!window.VisionNative?.isNative;
+  if (!phone.hidden) phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
+  else phone.removeAttribute('href');
   link.href = post.url;
   link.textContent = native ? 'Open private viewer' : 'Open on ' + post.provider + ' ↗';
   link.onclick = event => {
@@ -589,11 +595,11 @@ function moisesNotice(message = '', error = false) {
   status.textContent = message; status.hidden = !message; status.classList.toggle('error', error);
 }
 function moisesEligibleMedia() { return ['audio', 'video'].includes(state.selected?.mediaType); }
-function moisesUsesShortcut() {
+function isAppleMobile() {
   return /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 function moisesReadyMessage() {
-  return moisesUsesShortcut() ? 'File ready. Tap Open in Moises to run your shortcut.' : 'File ready. Tap Open in Moises to prepare it for sharing, or save it below.';
+  return isAppleMobile() ? 'File ready. Tap Open in Moises to run your shortcut.' : 'File ready. Tap Open in Moises to prepare it for sharing, or save it below.';
 }
 function resetMoisesHandoff() {
   state.moisesPreparing?.controller.abort();
@@ -617,11 +623,11 @@ function renderMoisesControl() {
   button.hidden = !moisesEligibleMedia();
   button.disabled = !!(state.moisesPreparing || state.moisesSharing || state.moisesShortcutRequest);
   if (button.disabled) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
-  $('moisesSetupButton').hidden = button.hidden || !moisesUsesShortcut();
+  $('moisesSetupButton').hidden = button.hidden || !isAppleMobile();
   $('moisesSetupButton').textContent = state.moisesShortcutConfigured ? 'Shortcut setup / help' : 'Set up iPhone shortcut';
 }
 async function openInMoises() {
-  if (moisesUsesShortcut()) return openMoisesShortcut();
+  if (isAppleMobile()) return openMoisesShortcut();
   return shareMoisesFile();
 }
 function showMoisesSetup() { $('moisesSetupDialog').showModal(); }

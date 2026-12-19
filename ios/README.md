@@ -141,7 +141,9 @@ viewer open through the save. Only save videos you have permission to copy.
 
 The regular Vortex search box still tries a public server lookup first. When a
 post requires sign-in or cannot be retrieved, open the post from the prompt or
-the failed download's actions. The Vision board also lets you select a saved
+the failed download's actions. On an iPhone with Vision installed, **Continue in
+Vision for iPhone** prefills the post in Downloads. Tap **Open privately** to
+use the viewer. The Vision board also lets you select a saved
 video and then tap **Apply** to import it through the usual upload pipeline.
 The website alone can open a post in another tab, where the provider controls
 the available download options.

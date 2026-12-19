@@ -103,6 +103,7 @@ struct VisionRootView: View {
         } message: { Text(web.errorMessage ?? downloads.errorMessage ?? "") }
         .onChange(of: downloads.records) { _, _ in offerAudioExport() }
         .onChange(of: web.exportURL) { _, url in if let url { export = ExportItem(url: url); web.exportURL = nil } }
+        .onChange(of: web.email) { _, _ in urlText = "" }
         .onChange(of: inVortex) { _, _ in updateRecoveryActivity() }
         .onChange(of: scenePhase) { _, phase in
             updateRecoveryActivity()
@@ -112,7 +113,13 @@ struct VisionRootView: View {
                 Task { await downloads.refresh(); offerAudioExport() }
             }
         }
-        .onOpenURL { url in if ["visionapp", "visioncompanion"].contains(url.scheme ?? ""), url.host == "downloads" { web.openDownloads() } }
+        .onOpenURL { url in
+            guard ["visionapp", "visioncompanion"].contains(url.scheme ?? ""), url.host == "downloads" else { return }
+            if let uid = NativeSession.currentUID, let post = MetaPost.handoff(url, uid: uid) {
+                urlText = post.url.absoluteString
+            }
+            web.openDownloads()
+        }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("VisionOpenDownloads"))) { _ in web.openDownloads() }
     }
 
@@ -183,7 +190,10 @@ struct VisionRootView: View {
                     }
                     if let uid = NativeSession.currentUID,
                        let post = MetaPost(urlText.trimmingCharacters(in: .whitespacesAndNewlines), uid: uid) {
-                        Button { web.privatePost = post } label: {
+                        Button {
+                            urlText = ""
+                            web.privatePost = post
+                        } label: {
                             Label("Open \(post.provider) privately", systemImage: "lock.shield")
                         }
                         Text("Sign in and play the video on this iPhone without sending this link to FUPCJ Server.")

@@ -107,7 +107,10 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
         case "ready":
             guard let raw = info["url"] as? String, let url = URL(string: raw), MetaFile.accepts(url),
                   let duration = info["duration"] as? Double, duration.isFinite, duration > 0, duration < 115200,
-                  let width = info["width"] as? Int, let height = info["height"] as? Int else { break }
+                  let width = info["width"] as? Int, let height = info["height"] as? Int else {
+                status = "This video is outside the supported file or duration limits."
+                return nil
+            }
             status = "Download this video?"
             return Video(url: url, duration: duration, width: width, height: height)
         case "stream": status = "This player doesn’t expose a complete video file. Check the post’s own download options."
@@ -246,9 +249,18 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
 }
 
 private struct PostBrowser: UIViewRepresentable {
-    let browser: WKWebView
-    func makeUIView(context: Context) -> WKWebView { browser }
+    let model: MetaViewerModel
+    func makeCoordinator() -> MetaViewerModel { model }
+    func makeUIView(context: Context) -> WKWebView {
+        model.openPost()
+        return model.browser
+    }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+    // Full-screen video and the Files sheet can temporarily hide the viewer.
+    // Dispose the session only when SwiftUI removes the browser itself.
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: MetaViewerModel) {
+        coordinator.close()
+    }
 }
 
 struct MetaViewer: View {
@@ -261,7 +273,7 @@ struct MetaViewer: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                PostBrowser(browser: model.browser)
+                PostBrowser(model: model)
                 Divider()
                 HStack(spacing: 12) {
                     if model.busy { ProgressView() }
@@ -292,7 +304,6 @@ struct MetaViewer: View {
             }
         }
         .interactiveDismissDisabled(model.busy)
-        .onAppear { model.openPost() }
         .task(id: phase) {
             guard phase == .active else { return }
             while !Task.isCancelled {
@@ -301,7 +312,6 @@ struct MetaViewer: View {
                 do { try await Task.sleep(nanoseconds: 900_000_000) } catch { return }
             }
         }
-        .onDisappear { if model.export == nil { model.close() } }
         .sheet(item: $model.export, onDismiss: { model.clearFile() }) { item in
             FilesExporter(url: item.url) { _ in model.export = nil }
         }

@@ -195,6 +195,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func signOut() async {
         let oldUID = NativeSession.currentUID
+        privatePost = nil
         await AccountNotifications.shared.unregister()
         do {
             guard NativeSession.currentUID == oldUID else { return }
@@ -223,6 +224,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         case "sessionError": errorMessage = "Your sign-in could not be shared with Vortex. Reconnect in Vision."; replyHandler(true, nil)
         case "session":
             if body["signedIn"] as? Bool != true {
+                privatePost = nil
                 let oldUID = NativeSession.currentUID
                 Task {
                     await AccountNotifications.shared.unregister()
@@ -244,6 +246,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                           expires.isFinite, expires > Date().timeIntervalSince1970 - 60 else { throw NativeSessionError.invalidResponse }
                     let email = body["email"] as? String ?? ""
                     try NativeSession.save(FirebaseCredentials(uid: uid, email: email, idToken: token, refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: expires)))
+                    if oldUID != uid { privatePost = nil }
                     self.email = email
                     Task { await AccountNotifications.shared.refresh() }
                     if let oldUID, oldUID != uid { Task { await DownloadManager.shared.signOut(uid: oldUID) } }

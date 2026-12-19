@@ -18,6 +18,17 @@ struct MetaPost: Identifiable {
         return host
     }
 
+    // An external link may prefill a post. It never initiates a network
+    // request, sign-in, or download without the user's next tap.
+    static func handoff(_ url: URL, uid: String) -> MetaPost? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "visionapp", parts.host == "downloads", parts.path.isEmpty,
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+              let items = parts.queryItems, items.count == 1, items[0].name == "post",
+              let raw = items[0].value else { return nil }
+        return MetaPost(raw, uid: uid)
+    }
+
     init?(_ input: String, uid: String) {
         guard !uid.isEmpty, input.utf8.count <= 2048, !input.contains("\\"),
               var parts = URLComponents(string: input), let original = parts.url,

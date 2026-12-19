@@ -344,3 +344,16 @@ test('a failed native download can offer the original post without resubmitting 
   assert.equal(h.node('postDialog').open, false);
   assert.equal(h.calls.length, 0);
 });
+
+test('iPhone browser handoff prefills only a post, never a signed playback URL or Vision token', () => {
+  const h = harness({ios:true});
+  const post = 'https://www.facebook.com/watch/?v=49';
+  h.sandbox.input = post + '&fbclid=tracking';
+  h.evaluate("offerPostHelp(input,'Sign in required',true)");
+  const link = h.node('postInPhone');
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, 'visionapp://downloads?post=' + encodeURIComponent(post));
+  assert.equal(h.calls.length, 0);
+  h.evaluate('clearPostHelp()');
+  assert.equal(link.hidden, true);
+});

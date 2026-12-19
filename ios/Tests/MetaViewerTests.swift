@@ -24,6 +24,16 @@ final class MetaViewerTests: XCTestCase {
         }
     }
 
+    func testBrowserHandoffAcceptsOnlyOnePost() {
+        let link = "visionapp://downloads?post=https%3A%2F%2Fm.facebook.com%2Fwatch%2F%3Fv%3D42"
+        XCTAssertEqual(MetaPost.handoff(URL(string: link)!, uid: "alice")?.url.absoluteString, "https://m.facebook.com/watch/?v=42")
+        for raw in [link + "&post=other", "visionapp://downloads?post=https://example.org/foo",
+                    "visionapp://downloads?post=https://video.fbcdn.net/v/movie.mp4",
+                    link.replacingOccurrences(of: "visionapp", with: "visioncompanion")] {
+            XCTAssertNil(MetaPost.handoff(URL(string: raw)!, uid: "alice"))
+        }
+    }
+
     func testFileAndRedirectChecks() {
         XCTAssertTrue(MetaFile.accepts(URL(string: "https://video-1.xx.fbcdn.net/v/foo.mp4?oh=ab%2F12")))
         XCTAssertTrue(MetaFile.accepts(URL(string: "https://scontent.cdninstagram.com/v/abc.mov")))
