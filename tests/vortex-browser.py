@@ -573,11 +573,55 @@ def verify_login_gateway(browser):
     print('Vision gateway: Google, email, signup, reset, failure/retry, reload, restored sessions, app destinations, trial isolation and redirect allowlist passed', flush=True)
 
 
+def verify_safari_chooser(browser):
+    """Emulate iPhone Safari's user agent. The OS share sheet needs an iPhone."""
+    api = Fixture()
+    context = browser.new_context(viewport={'width':375,'height':760}, is_mobile=True, has_touch=True,
+        user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1')
+    context.add_init_script("localStorage.setItem('__fixtureUID','alice')")
+    context.route('**/*', api.route)
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(URL)
+    page.locator('#connectionStatus').get_by_text('Connected to FUPCJ Server').wait_for()
+    source = page.locator('#sourceInput')
+    dialog = page.locator('#postDialog')
+    post = 'https://www.facebook.com/share/v/abc123/'
+    source.fill(post + '?fbclid=tracking')
+    source.dispatch_event('paste')
+    dialog.wait_for(state='visible')
+    assert page.locator('#openPost').get_attribute('href') == post
+    assert page.locator('#openPost').get_attribute('rel') == 'noopener noreferrer'
+    assert 'Share' in page.locator('#postDescription').inner_text()
+    assert page.locator('#postInPhone').get_attribute('href') == 'visionapp://downloads?' + urlencode({'post':post})
+    assert page.locator('#postPublic').is_visible()
+    assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth+1')
+    assert not api.jobs['alice'], 'Paste scheduled a public request'
+    dialog.locator('.close-dialog').click()
+    reel = 'https://www.instagram.com/reel/ABC123/'
+    source.fill(reel + '?igsh=tracking')
+    source.press('Enter')
+    dialog.wait_for(state='visible')
+    assert page.locator('#openPost').get_attribute('href') == reel
+    assert not api.jobs['alice'], 'Form submitted without choosing public lookup'
+    page.locator('#postPublic').click()
+    dialog.wait_for(state='hidden')
+    submitted(page)
+    assert len(api.jobs['alice']) == 1
+    assert api.jobs['alice'][0]['input'] == reel
+    assert not errors and not api.unexpected, (errors, api.unexpected)
+    context.close()
+    print('iPhone browser: private post chooser, direct app link and explicit public lookup passed', flush=True)
+
+
 def run():
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         options = {'executable_path': os.environ['CHROMIUM_PATH']} if os.environ.get('CHROMIUM_PATH') else {}
         browser = pw.chromium.launch(headless=True, **options)
+        verify_safari_chooser(browser)
         verify_delayed_auth_restore(browser)
         verify_login_gateway(browser)
         verify_lookup_feedback(browser)

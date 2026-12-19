@@ -55,6 +55,20 @@ def write_plist(path: Path, value: dict) -> None:
     path.write_bytes(plistlib.dumps(value, sort_keys=False))
 
 
+def safari_script() -> str:
+    """Reuse the private viewer's exact player selection and file checks."""
+    source = (IOS / "App/MetaPlayback.swift").read_text(encoding="utf-8")
+    probe = re.search(r'static let inspect = #"""(.*?)"""#', source, re.DOTALL)
+    template = (IOS / "ShareExtension/Safari.js").read_text(encoding="utf-8")
+    marker = "__VORTEX_PLAYBACK_INSPECT__"
+    # The active page can be marked hidden behind Safari's Share sheet.
+    # Preserve the main-frame, origin, player visibility and protection checks.
+    hidden = "document.hidden || "
+    if not probe or probe[1].count(hidden) != 1 or template.count(marker) != 1:
+        raise ValueError("Check the Safari share template and MetaPlayback.inspect before building")
+    return template.replace(marker, probe[1].replace(hidden, "").strip())
+
+
 def https_url(value: str) -> str:
     parsed = urllib.parse.urlsplit(value)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
@@ -212,11 +226,14 @@ def create_plists(args, bundle: str, group: str, keychain: str) -> dict[str, str
             info["NSExtension"] = {
                 "NSExtensionPointIdentifier": "com.apple.share-services",
                 "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).ShareViewController",
-                "NSExtensionAttributes": {"NSExtensionActivationRule": {
-                    "NSExtensionActivationSupportsText": True,
-                    "NSExtensionActivationSupportsWebURLWithMaxCount": 10,
-                    "NSExtensionActivationSupportsWebPageWithMaxCount": 10,
-                }},
+                "NSExtensionAttributes": {
+                    "NSExtensionJavaScriptPreprocessingFile": "VortexSafari",
+                    "NSExtensionActivationRule": {
+                        "NSExtensionActivationSupportsText": True,
+                        "NSExtensionActivationSupportsWebURLWithMaxCount": 10,
+                        "NSExtensionActivationSupportsWebPageWithMaxCount": 10,
+                    },
+                },
             }
         else:
             info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
@@ -239,7 +256,7 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
     target_ids = {name: identifier("Target:" + name) for name in (*TARGETS, TEST_TARGET)}
     source_sets = {
         "Vision": sorted((IOS / "App").rglob("*.swift")) + sorted((IOS / "Shared").rglob("*.swift")),
-        "VortexShare": sorted((IOS / "ShareExtension").rglob("*.swift")) +
+        "VortexShare": sorted((IOS / "ShareExtension").rglob("*.swift")) + [IOS / "App/MetaPost.swift"] +
                        [path for path in sorted((IOS / "Shared").rglob("*.swift")) if path.name != "VortexActivityAttributes.swift"],
         "VortexActivity": sorted((IOS / "ActivityWidget").rglob("*.swift")) + [IOS / "Shared/VortexActivityAttributes.swift"],
         "VisionTests": sorted((IOS / "Tests").rglob("*.swift")),
@@ -258,18 +275,19 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
     source_groups = [add("Group:" + folder, "PBXGroup", name=folder, children=children, sourceTree="<group>")
                      for folder, children in group_children.items()]
     framework_names = ["Foundation", "UIKit", "SwiftUI", "Combine", "WebKit", "AuthenticationServices", "Security",
-                       "CryptoKit", "Photos", "UniformTypeIdentifiers", "ActivityKit", "WidgetKit", "UserNotifications"]
+                       "CryptoKit", "Photos", "UniformTypeIdentifiers", "ActivityKit", "WidgetKit", "UserNotifications", "AVFoundation"]
     frameworks = {name: add("Framework:" + name, "PBXFileReference", lastKnownFileType="wrapper.framework",
                            name=name + ".framework", path=f"System/Library/Frameworks/{name}.framework", sourceTree="SDKROOT")
                   for name in framework_names}
     framework_group = add("Group:Frameworks", "PBXGroup", name="Frameworks", children=list(frameworks.values()), sourceTree="<group>")
     asset_ref = add("File:Assets", "PBXFileReference", lastKnownFileType="folder.assetcatalog", path="Generated/Assets.xcassets", sourceTree="<group>")
     privacy_ref = add("File:Privacy", "PBXFileReference", lastKnownFileType="text.xml", path="Generated/PrivacyInfo.xcprivacy", sourceTree="<group>")
+    safari_ref = add("File:Safari", "PBXFileReference", lastKnownFileType="sourcecode.javascript", path="Generated/VortexSafari.js", sourceTree="<group>")
     products = {name: add("Product:" + name, "PBXFileReference", explicitFileType="wrapper.application" if name == "Vision" else ("wrapper.cfbundle" if name == TEST_TARGET else "wrapper.app-extension"),
                          includeInIndex=0, path=name + (".app" if name == "Vision" else (".xctest" if name == TEST_TARGET else ".appex")), sourceTree="BUILT_PRODUCTS_DIR")
                 for name in (*TARGETS, TEST_TARGET)}
     product_group = add("Group:Products", "PBXGroup", name="Products", children=list(products.values()), sourceTree="<group>")
-    main_group = add("Group:Root", "PBXGroup", children=source_groups + [asset_ref, privacy_ref, framework_group, product_group], sourceTree="<group>")
+    main_group = add("Group:Root", "PBXGroup", children=source_groups + [asset_ref, privacy_ref, safari_ref, framework_group, product_group], sourceTree="<group>")
 
     project_configs = []
     for config in ["Debug", "Release"]:
@@ -289,12 +307,14 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
                               for path in source_sets[name]]
         source_phase = add("Sources:" + name, "PBXSourcesBuildPhase", buildActionMask=2147483647, files=source_build_files, runOnlyForDeploymentPostprocessing=0)
         used_frameworks = [] if name == TEST_TARGET else framework_names if name == "Vision" else (
-            ["Foundation", "UIKit", "Security", "Photos", "UniformTypeIdentifiers"] if name == "VortexShare" else ["Foundation", "SwiftUI", "WidgetKit", "ActivityKit"])
+            ["Foundation", "UIKit", "Security", "Photos", "UniformTypeIdentifiers", "AVFoundation"] if name == "VortexShare" else ["Foundation", "SwiftUI", "WidgetKit", "ActivityKit"])
         framework_build_files = [add(f"Link:{name}:{framework}", "PBXBuildFile", fileRef=frameworks[framework]) for framework in used_frameworks]
         framework_phase = add("Frameworks:" + name, "PBXFrameworksBuildPhase", buildActionMask=2147483647, files=framework_build_files, runOnlyForDeploymentPostprocessing=0)
         resources = [add("Build:Vision:Assets", "PBXBuildFile", fileRef=asset_ref)] if name == "Vision" else []
         if name in ("Vision", "VortexShare"):
             resources.append(add("Build:" + name + ":Privacy", "PBXBuildFile", fileRef=privacy_ref))
+        if name == "VortexShare":
+            resources.append(add("Build:VortexShare:Safari", "PBXBuildFile", fileRef=safari_ref))
         resources_phase = add("Resources:" + name, "PBXResourcesBuildPhase", buildActionMask=2147483647, files=resources, runOnlyForDeploymentPostprocessing=0)
         phases, dependencies = [source_phase, framework_phase, resources_phase], []
         if name == "Vision":
@@ -391,8 +411,19 @@ def validate(model: dict, bundle_ids: dict, group: str, keychain: str, push: boo
     embed = objects[identifier("EmbedExtensions")]
     assert embed["dstSubfolderSpec"] == 13 and len(embed["files"]) == 2
     assert len(set(bundle_ids.values())) == 4
+    for target in (*TARGETS, TEST_TARGET):
+        resources = objects[identifier("Resources:" + target)]["files"]
+        refs = [objects[resource]["fileRef"] for resource in resources]
+        assert refs.count(identifier("File:Safari")) == int(target == "VortexShare")
+    assert identifier("Build:VortexShare:App/MetaPost.swift") in objects[identifier("Sources:VortexShare")]["files"]
     for target in TARGETS:
         info = plistlib.loads((IOS / f"Generated/{target}-Info.plist").read_bytes())
+        if target == "VortexShare":
+            attributes = info["NSExtension"]["NSExtensionAttributes"]
+            assert attributes["NSExtensionActivationRule"]["NSExtensionActivationSupportsWebPageWithMaxCount"] > 0
+            path = IOS / objects[identifier("File:Safari")]["path"]
+            assert path.name == attributes["NSExtensionJavaScriptPreprocessingFile"] + ".js"
+            assert path.read_text(encoding="utf-8") == safari_script()
         entitlements = plistlib.loads((IOS / f"Generated/{target}.entitlements").read_bytes())
         assert entitlements["com.apple.security.application-groups"] == [group]
         assert entitlements["keychain-access-groups"] == ["$(AppIdentifierPrefix)" + keychain]
@@ -436,6 +467,7 @@ def main() -> int:
     group, keychain = "group." + bundle, bundle + ".shared"
     bundle_ids = create_plists(args, bundle, group, keychain)
     make_assets()
+    (IOS / "Generated/VortexSafari.js").write_text(safari_script(), encoding="utf-8")
     model, sources = create_project(args, bundle_ids)
     validate(model, bundle_ids, group, keychain, args.push)
     metadata = {"bundleID": bundle, "appGroup": group, "keychainGroup": keychain, "teamID": args.team, "pushEnabled": args.push,

@@ -63,6 +63,58 @@ struct MetaPost: Identifiable {
     }
 }
 
+/// Safari's share payload is untrusted input. Keep the temporary playback
+/// address separate from the only link eligible for a public lookup.
+struct SafariPost {
+    struct Video {
+        let url: URL
+        let duration: Double
+        let width: Int
+        let height: Int
+    }
+    let provider: String
+    let uid: String
+    let publicPost: URL?
+    let video: Video?
+    let message: String
+
+    static func handles(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
+        return ["facebook.com", "instagram.com", "fb.watch", "fbcdn.net", "cdninstagram.com"]
+            .contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    init?(page: URL, result: [String: Any], uid: String) {
+        guard !uid.isEmpty, let host = MetaPost.browserHost(page) else { return nil }
+        self.uid = uid
+        provider = host.hasSuffix("instagram.com") ? "Instagram" : "Facebook"
+        let state = result["state"] as? String
+        if state == "ready", result["vortexSafari"] as? Int == 1,
+           result["page"] as? String == page.absoluteString, host != "fb.watch",
+           page.path.range(of: #"^/(?:login|accounts|checkpoint|signup|recover|reg)(?:[./]|$)"#,
+                           options: [.regularExpression, .caseInsensitive]) == nil,
+           let raw = result["url"] as? String, raw.utf8.count <= 8192,
+           let url = URL(string: raw), MetaFile.accepts(url),
+           let duration = result["duration"] as? Double, duration.isFinite, duration > 0, duration < 115200,
+           let width = result["width"] as? Int, width > 0,
+           let height = result["height"] as? Int, height > 0 {
+            video = Video(url: url, duration: duration, width: width, height: height)
+            publicPost = nil
+            message = "\(width) × \(height) · \(Int(duration.rounded())) s\nSave only with permission. This video stays on your device until you choose a destination."
+            return
+        }
+        video = nil
+        let post = MetaPost(page.absoluteString, uid: uid)
+        publicPost = (state == "idle" || state == "stream" || result.isEmpty) ? post?.url : nil
+        switch state {
+        case "restricted": message = "This player restricts downloading."
+        case "stream": message = "This player doesn’t offer a complete video file. Check the post’s own download options."
+        case "ambiguous": message = "Open just the video you want, play it, then tap Share and choose Vortex again."
+        default: message = "Sign in on the post in Safari, play the video, then tap Safari’s Share button and choose Vortex."
+        }
+    }
+}
+
 /// Validate the detected file again in native code and on every redirect.
 /// Its signed query must stay byte-for-byte intact and inside this viewer.
 enum MetaFile {

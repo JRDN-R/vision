@@ -353,7 +353,69 @@ test('iPhone browser handoff prefills only a post, never a signed playback URL o
   const link = h.node('postInPhone');
   assert.equal(link.hidden, false);
   assert.equal(link.href, 'visionapp://downloads?post=' + encodeURIComponent(post));
+  assert.match(h.node('postDescription').textContent, /Share → Vortex → Save to Files/);
+  assert.equal(h.node('postPublic').hidden, true);
+  assert.equal(h.node('postPublic').onclick, null);
   assert.equal(h.calls.length, 0);
   h.evaluate('clearPostHelp()');
   assert.equal(link.hidden, true);
+});
+
+test('iPhone paste and iPad form submission offer Safari Share before any server job', async () => {
+  for (const [paste, post] of [[true, 'https://www.facebook.com/share/v/Abcd/'], [false, 'https://www.instagram.com/reel/xyz/']]) {
+    const h = harness({ios:paste});
+    if (!paste) Object.assign(h.sandbox.navigator, {userAgent:'Macintosh',platform:'MacIntel',maxTouchPoints:5});
+    h.node('sourceInput').value = post + '?igsh=tracking';
+    if (paste) h.evaluate('submitSource(true)');
+    else h.node('sourceForm').onsubmit({preventDefault(){}});
+    assert.equal(h.node('postDialog').open, true);
+    assert.match(h.node('postDescription').textContent, /Share → Vortex → Save to Files/);
+    assert.match(h.node('postDetails').textContent, /updated Vision app/);
+    assert.equal(h.node('openPost').href, post);
+    assert.equal(h.node('postInPhone').href, 'visionapp://downloads?post=' + encodeURIComponent(post));
+    assert.equal(h.node('postPublic').hidden, false);
+    for (const id of ['openPost', 'postInPhone']) h.node(id).onclick({preventDefault:()=>assert.fail('link should open')});
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.launched.length, 0);
+    const lookup = h.node('postPublic').onclick;
+    lookup();
+    await tick();
+    lookup();
+    assert.equal(h.node('postDialog').open, false);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].options.body.input, post);
+    assert.equal(h.calls[0].options.body.kind, 'inspect');
+  }
+});
+
+test('closed, edited and account-switched Safari choices cannot submit a stale post', () => {
+  for (const change of ['close','edit','account']) {
+    const h = harness({ios:true});
+    h.node('sourceInput').value = 'https://facebook.com/watch/?v=123';
+    h.evaluate('submitSource(true)');
+    if (change === 'close') h.node('postDialog').close();
+    if (change === 'edit') h.node('sourceInput').value = 'https://www.instagram.com/reel/zxc/';
+    if (change === 'account') h.switchAccount('bob');
+    for (const id of ['openPost', 'postInPhone']) {
+      let blocked = false;
+      h.node(id).onclick({preventDefault(){ blocked = true; }});
+      assert.equal(blocked, true);
+    }
+    h.node('postPublic').onclick();
+    assert.equal(h.calls.length, 0);
+  }
+});
+
+test('ordinary links, desktop and the native app keep automatic paste lookup', async () => {
+  for (const mode of ['ordinary','desktop','native']) {
+    const h = harness({ios:mode !== 'desktop'});
+    if (mode === 'native') h.sandbox.window.VisionNative = {isNative:true};
+    const source = mode === 'ordinary' ? 'https://example.org/video.mp4' : 'https://www.facebook.com/reel/123/';
+    h.node('sourceInput').value = source;
+    h.evaluate('submitSource(true)');
+    await tick();
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].options.body.input, source);
+    assert.ok(!h.node('postDialog').open);
+  }
 });

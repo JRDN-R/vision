@@ -33,8 +33,7 @@ function expiryLabel(value) { const remaining = seconds(value) - Date.now(); if 
 function sourceLabel(media) { if (media?.source) return String(media.source); try { return new URL(media?.url).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function titleFor(job) { return job.media?.title || job.title || (job.kind === 'inspect' ? 'Finding media' : job.input) || 'Media download'; }
 function notice(message = '', error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
-// A failed public lookup may have a playable file in the user's local
-// browser. Never send the signed-in viewer's video address back to the queue.
+// Keep signed-in playback on the device. The public queue only needs a post.
 function clearPostHelp() {
   state.nativePostJob = null;
   $('postHelp').hidden = true;
@@ -43,31 +42,67 @@ function clearPostHelp() {
   $('openPost').removeAttribute('href');
   $('openPost').onclick = null;
   $('postInPhone').removeAttribute('href');
+  $('postInPhone').onclick = null;
   $('postInPhone').hidden = true;
+  $('postPublic').onclick = null;
+  $('postPublic').hidden = true;
 }
-function showPostOptions(post) {
+function isAppleBrowser() {
+  return isAppleMobile() && !window.VisionNative?.isNative && !window.VisionNative?.openVortexPost;
+}
+function showPostOptions(post, source = '') {
   const dialog = $('postDialog'), link = $('openPost'), epoch = accountEpoch();
   const native = typeof window.VisionNative?.openVortexPost === 'function';
+  const current = () => epoch === accountEpoch() && dialog.open && user() && link.href === post.url &&
+    (!source || $('sourceInput').value.trim() === source);
   $('postTitle').textContent = 'Open this ' + post.provider + ' post?';
-  $('postDescription').textContent = native
-    ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
-    : 'Open the post on ' + post.provider + ' and sign in there. Use Download if offered, or ask the person who posted it for the original.';
-  $('postDetails').textContent = native
-    ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
-    : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
   const phone = $('postInPhone');
-  phone.hidden = !isAppleMobile() || !!window.VisionNative?.isNative;
-  if (!phone.hidden) phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
-  else phone.removeAttribute('href');
+  phone.hidden = !isAppleBrowser();
+  if (!phone.hidden) {
+    $('postDescription').textContent = 'Open the post in Safari, sign in and play the video. On that page, tap Share → Vortex → Save to Files.';
+    $('postDetails').textContent = 'Saving supported videos requires the updated Vision app. If ' + post.provider + ' opens its app, hold the link and choose Open in New Tab.' +
+      (source ? ' “Try public lookup” sends the post link to FUPCJ Server.' : '');
+    phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
+    phone.onclick = event => { if (!current()) event.preventDefault(); };
+  } else {
+    phone.removeAttribute('href');
+    phone.onclick = null;
+    $('postDescription').textContent = native
+      ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
+      : 'Open the post on ' + post.provider + ' and sign in there. Use Download if offered, or ask the person who posted it for the original.';
+    $('postDetails').textContent = native
+      ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
+      : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
+  }
+  $('postPublic').hidden = !source;
+  $('postPublic').onclick = source ? () => {
+    if (!current()) return;
+    if (state.pending) {
+      $('postDetails').textContent = 'Another lookup is starting. Wait a moment and try public lookup again.';
+      return;
+    }
+    $('sourceInput').value = post.url;
+    void inspect(post.url);
+  } : null;
   link.href = post.url;
   link.textContent = native ? 'Open private viewer' : 'Open on ' + post.provider + ' ↗';
   link.onclick = event => {
-    if (epoch !== accountEpoch() || !dialog.open || !user()) { event.preventDefault(); return; }
+    if (!current()) { event.preventDefault(); return; }
     vortexOpenPost(post, event, message => {
-      if (epoch === accountEpoch() && dialog.open && link.href === post.url) $('postDetails').textContent = message;
+      if (current()) $('postDetails').textContent = message;
     });
   };
   if (!dialog.open) dialog.showModal();
+}
+// Pasting usually starts an inspection automatically. In Safari let the
+// viewer choose a local route before sharing the post with the public worker.
+function submitSource(pasted = false) {
+  const input = $('sourceInput').value.trim();
+  const post = isAppleBrowser() && vortexPost(input);
+  if (post && user()) {
+    clearPostHelp();
+    showPostOptions(post, input);
+  } else if (!pasted || safeURL(input)) void inspect(input);
 }
 function offerPostHelp(input, message, prompt) {
   const post = vortexRestrictedPost(input, message);
@@ -1052,8 +1087,8 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
   if (event.key === 'Tab') { const elements = [...$('navigation').querySelectorAll('a,button')], first = elements[0], last = elements.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }
 });
-$('sourceForm').onsubmit = event => { event.preventDefault(); void inspect(); };
-$('sourceInput').addEventListener('paste', () => { setTimeout(() => { const value = $('sourceInput').value.trim(); if (safeURL(value)) void inspect(value); }, 0); });
+$('sourceForm').onsubmit = event => { event.preventDefault(); submitSource(); };
+$('sourceInput').addEventListener('paste', () => { setTimeout(() => submitSource(true), 0); });
 $('sourceInput').addEventListener('input', clearPostHelp);
 $('sourceInput').addEventListener('input', () => { if (state.searchQuery && $('sourceInput').value.trim() !== state.searchQuery) { resetSearch(); $('searchResults').hidden = true; } if (state.selected && $('sourceInput').value.trim() !== state.selected.url) { clearTimeout(state.qualityTimer); discardQueuedDownload(); finishQualityRefresh(); state.selected = null; $('selection').hidden = true; renderDownloadStatus(); } });
 $('clearResults').onclick = () => { state.lookupGeneration++; state.pending = false; $('sourceSubmit').disabled = false; resetSearch(); rememberInspection(''); $('searchResults').hidden = true; };

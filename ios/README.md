@@ -139,11 +139,31 @@ play the intended video. When the viewer offers **Download**, check its duration
 and dimensions, tap the button and choose a destination in Files. Keep the
 viewer open through the save. Only save videos you have permission to copy.
 
-The regular Vortex search box still tries a public server lookup first. When a
-post requires sign-in or cannot be retrieved, open the post from the prompt or
-the failed download's actions. On an iPhone with Vision installed, **Continue in
-Vision for iPhone** prefills the post in Downloads. Tap **Open privately** to
-use the viewer. The Vision board also lets you select a saved
+### Safari on iPhone
+
+Install this update and sign in to Vision once. Both of these routes use the
+existing Vortex Share extension. No additional Safari extension is needed.
+
+1. **Starting on [Vortex](https://jrdn-r.github.io/vision/vortex/)**, paste a
+   Facebook post or Instagram reel. Choose **Open on Facebook** or **Open on
+   Instagram**. If iOS launches the provider's app, hold the link and choose
+   **Open in New Tab**. You can instead select **Continue in Vision for iPhone**
+   to prefill the post in Downloads and open the private viewer.
+2. **Starting on a post in Safari**, sign in if needed, play the intended video
+   and tap Safari's toolbar **Share → Vortex**. If Vortex is missing, use
+   **More → Edit** in the row of apps. Choose **Save to Files** when offered
+   and keep the sheet open until the file picker appears.
+
+Safari shares the active player's direct media address with the extension for
+this one transfer. It does not share your login or cookies. Some links expire
+or only work inside the signed-in browser. In that case, use the private viewer
+in Vision and sign in there. Choosing **Try public lookup** explicitly sends the
+clean post link to FUPCJ Server. The private route never retries publicly.
+
+On desktop and in the native workspace search box, Vortex tries the public
+lookup first. When a post requires sign-in or cannot be retrieved, open the
+post from the prompt or the failed download's actions.
+The Vision board also lets you select a saved
 video and then tap **Apply** to import it through the usual upload pipeline.
 The website alone can open a post in another tab, where the provider controls
 the available download options.

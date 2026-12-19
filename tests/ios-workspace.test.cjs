@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 // Run the exact iPhone viewer probe in the existing native bridge CI suite.
 require('./vortex-playback.test.cjs');
+require('./vortex-safari.test.cjs');
 
 const source = fs.readFileSync('ios/App/WorkspaceScripts.swift', 'utf8');
 const script = name => {

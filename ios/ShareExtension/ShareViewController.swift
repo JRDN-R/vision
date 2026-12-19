@@ -1,14 +1,17 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// Selecting Vortex in Share starts a server job and a system-owned download.
-/// No private APIs or responder-chain tricks are used to launch the main app.
-final class ShareViewController: UIViewController {
+/// A video from an active Safari player uses a foreground local transfer.
+/// Ordinary public links still use the server and system background queue.
+final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
     private let headline = UILabel()
     private let detail = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let doneButton = UIButton(type: .system)
     private let retryButton = UIButton(type: .system)
+    private let safariButton = UIButton(type: .system)
+    private let localDownload = SafariVideoDownload()
+    private var safariPost: SafariPost?
     private var retainedSessions: [URLSession] = []
     private let transferDelegate = ShareTransferDelegate()
     private var submissionTask: Task<Void, Never>?
@@ -25,7 +28,7 @@ final class ShareViewController: UIViewController {
         headline.textColor = .white
         headline.textAlignment = .center
         headline.numberOfLines = 0
-        headline.text = "Sending to Vortex"
+        headline.text = "Checking shared link"
         detail.font = .preferredFont(forTextStyle: .subheadline)
         detail.textColor = .lightGray
         detail.textAlignment = .center
@@ -39,7 +42,10 @@ final class ShareViewController: UIViewController {
         retryButton.setTitle("Try again", for: .normal)
         retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
         retryButton.isHidden = true
-        let stack = UIStackView(arrangedSubviews: [icon, headline, detail, spinner, retryButton, doneButton])
+        safariButton.configuration = .filled()
+        safariButton.addTarget(self, action: #selector(continueSafari), for: .touchUpInside)
+        safariButton.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [icon, headline, detail, spinner, safariButton, retryButton, doneButton])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -50,7 +56,7 @@ final class ShareViewController: UIViewController {
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 30),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24)
         ])
-        preferredContentSize = CGSize(width: 380, height: 330)
+        preferredContentSize = CGSize(width: 380, height: 410)
         submissionTask = Task { @MainActor in await start() }
     }
 
@@ -58,17 +64,112 @@ final class ShareViewController: UIViewController {
     private func start() async {
         do {
             guard let uid = NativeSession.currentUID else { throw VortexClientError.signedOut }
-            let urls = await sharedURLs()
+            // Safari can include a normal URL attachment alongside the page
+            // snapshot. Resolve the snapshot before touching the public queue.
+            let snapshot = await safariSnapshot()
             guard !Task.isCancelled else { return }
-            guard !urls.isEmpty else { throw VortexClientError.invalidURL }
-            let defaults = UserDefaults(suiteName: AppConfiguration.appGroupIdentifier)
-            let format = defaults?.string(forKey: "vortexVideoFormat") == "mov" ? "mov" : "mp4"
-            let records = urls.map { DownloadRecord(uid: uid, url: $0, selection: .automatic, videoFormat: format) }
-            try DownloadStore.shared.insert(records)
-            recordIDs = records.map(\.id)
-            try await submit(uid: uid)
+            if let snapshot, snapshot["state"] as? String != "page" {
+                guard let raw = snapshot["page"] as? String, let page = URL(string: raw),
+                      let post = SafariPost(page: page, result: snapshot, uid: uid) else {
+                    throw VortexClientError.invalidURL
+                }
+                offerSafari(post)
+                return
+            }
+            var urls = await sharedURLs()
+            if urls.isEmpty, let raw = snapshot?["page"] as? String,
+               let url = URL(string: raw), let checked = SharedLinks.validated(url) { urls = [checked] }
+            guard !Task.isCancelled else { return }
+            if urls.contains(where: SafariPost.handles) {
+                guard urls.count == 1, let page = urls.first,
+                      let post = SafariPost(page: page, result: [:], uid: uid) else {
+                    throw VortexAPIError(message: "Share a single Facebook or Instagram post from Safari.", statusCode: 400)
+                }
+                offerSafari(post)
+                return
+            }
+            try await enqueuePublic(urls, uid: uid)
         } catch { showError(error) }
     }
+
+    private func enqueuePublic(_ urls: [URL], uid: String) async throws {
+        guard !urls.isEmpty else { throw VortexClientError.invalidURL }
+        guard NativeSession.currentUID == uid else { throw NativeSessionError.accountChanged }
+        let defaults = UserDefaults(suiteName: AppConfiguration.appGroupIdentifier)
+        let format = defaults?.string(forKey: "vortexVideoFormat") == "mov" ? "mov" : "mp4"
+        let records = urls.map { DownloadRecord(uid: uid, url: $0, selection: .automatic, videoFormat: format) }
+        try DownloadStore.shared.insert(records)
+        recordIDs = records.map(\.id)
+        try await submit(uid: uid)
+    }
+
+    private func safariSnapshot() async -> [String: Any]? {
+        let type = UTType.propertyList.identifier
+        for item in (extensionContext?.inputItems as? [NSExtensionItem]) ?? [] {
+            for provider in (item.attachments ?? []).prefix(20) where provider.hasItemConformingToTypeIdentifier(type) {
+                guard !Task.isCancelled else { return nil }
+                guard let value = try? await itemValue(provider, type: type) as? [String: Any],
+                      let data = value[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any],
+                      data["vortexSafari"] as? Int == 1 else { continue }
+                return data
+            }
+        }
+        return nil
+    }
+
+    private func offerSafari(_ post: SafariPost) {
+        guard post.uid == NativeSession.currentUID else { showError(NativeSessionError.accountChanged); return }
+        safariPost = post
+        spinner.stopAnimating()
+        headline.text = post.provider + (post.video == nil ? " post" : " video")
+        detail.text = post.message + (post.publicPost == nil ? "" : "\nA public lookup sends the post link to FUPCJ Server.")
+        safariButton.setTitle(post.video == nil ? "Try public lookup" : "Save to Files", for: .normal)
+        safariButton.isHidden = post.video == nil && post.publicPost == nil
+        doneButton.isHidden = false
+    }
+
+    @objc private func continueSafari() {
+        guard let post = safariPost else { return }
+        safariPost = nil
+        safariButton.isHidden = true
+        guard post.uid == NativeSession.currentUID else { showError(NativeSessionError.accountChanged); return }
+        if let url = post.publicPost {
+            submissionTask = Task { @MainActor in
+                do { try await enqueuePublic([url], uid: post.uid) }
+                catch { showError(error) }
+            }
+            return
+        }
+        guard let video = post.video else { return }
+        spinner.startAnimating()
+        headline.text = "Saving video"
+        detail.text = "Keep this sheet open until you choose a destination."
+        doneButton.setTitle("Cancel", for: .normal)
+        submissionTask = Task { @MainActor in
+            do {
+                let file = try await localDownload.save(url: video.url, duration: video.duration, provider: post.provider)
+                guard !Task.isCancelled, post.uid == NativeSession.currentUID else {
+                    localDownload.cancel()
+                    if !Task.isCancelled { showError(NativeSessionError.accountChanged) }
+                    return
+                }
+                spinner.stopAnimating()
+                let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+                picker.delegate = self
+                present(picker, animated: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                localDownload.cancel()
+                spinner.stopAnimating()
+                headline.text = "Couldn’t save this video"
+                detail.text = "Replay the post in Safari and share it again. If the file needs a login, open the post privately in Vision’s iPhone downloads."
+                doneButton.setTitle("Done", for: .normal)
+            }
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish() }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
 
     @MainActor
     private func submit(uid: String) async throws {
@@ -173,6 +274,8 @@ final class ShareViewController: UIViewController {
 
     @objc private func finish() {
         submissionTask?.cancel()
+        localDownload.cancel()
+        safariPost = nil
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 }
