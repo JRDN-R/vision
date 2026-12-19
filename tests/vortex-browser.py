@@ -118,6 +118,13 @@ class Fixture:
                 self.respond(route, {'error': 'Unauthorized'}, 401)
                 return
             tail = url.path.removeprefix('/api/vortex/')
+            if tail == 'profiles':
+                if request.method == 'POST':
+                    assert json.loads(request.post_data) == {'provider':'facebook'}
+                    self.respond(route, {'code':'x'*24, 'expiresIn':600})
+                else:
+                    self.respond(route, {'linked':[]})
+                return
             if tail == 'capabilities':
                 self.respond(route, dict(ready=True, videoFormats=['mp4','mov'], audioFormats=['m4a','mp3','wav'], searchPagination=True) if self.compatible_exports else dict(ready=True))
                 return
@@ -573,6 +580,31 @@ def verify_login_gateway(browser):
     print('Vision gateway: Google, email, signup, reset, failure/retry, reload, restored sessions, app destinations, trial isolation and redirect allowlist passed', flush=True)
 
 
+def verify_local_video_links(page, api):
+    """Direct media stays in this browser, including unsupported partial links."""
+    source = page.locator('#sourceInput')
+    dialog = page.locator('#localVideoDialog')
+    link = dialog.locator('#localVideoLink')
+    for host in ('video.test.fbcdn.net', 'scontent.test.cdninstagram.com'):
+        media = f'https://{host}/fixture.mp4?oh=a%2Fb%3D%3D&oe=1234&tag=sd'
+        source.fill(media)
+        source.dispatch_event('paste')
+        dialog.wait_for(state='visible')
+        assert link.get_attribute('href') == media, 'Signed media address changed'
+        assert link.get_attribute('target') == '_blank'
+        assert {'noreferrer', 'noopener'} <= set(link.get_attribute('rel').split())
+        assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth+1')
+        dialog.locator('.close-dialog').click()
+        dialog.wait_for(state='hidden')
+        page.wait_for_function("""() => !document.querySelector('#localVideoLink').hasAttribute('href')
+            && !document.querySelector('#sourceInput').value""")
+    source.fill('https://video.test.fbcdn.net/part.mp4?bytestart=0&byteend=993')
+    source.dispatch_event('paste')
+    page.locator('#notice').filter(has_text='complete').wait_for(state='visible')
+    assert dialog.is_hidden() and link.get_attribute('href') is None
+    assert not api.jobs['alice'] and not api.unexpected, 'Direct link triggered a job or an external request'
+
+
 def verify_safari_chooser(browser):
     """Emulate iPhone Safari's user agent. The OS share sheet needs an iPhone."""
     api = Fixture()
@@ -586,6 +618,18 @@ def verify_safari_chooser(browser):
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(URL)
     page.locator('#connectionStatus').get_by_text('Connected to FUPCJ Server').wait_for()
+    verify_local_video_links(page, api)
+    page.locator('#profileButton').click()
+    page.locator('#accountBrowsers').click()
+    pair = page.locator('#browserDialog')
+    pair.locator('#browserPair').click()
+    code = pair.locator('#browserCode')
+    code.wait_for(state='visible')
+    assert code.input_value() == 'x'*24
+    assert pair.evaluate('d=>d.scrollWidth<=d.clientWidth+1')
+    pair.locator('.close-dialog').click()
+    page.wait_for_function("!document.querySelector('#browserCode').value")
+    page.locator('#accountDialog .close-dialog').click()
     source = page.locator('#sourceInput')
     dialog = page.locator('#postDialog')
     post = 'https://www.facebook.com/share/v/abc123/'
@@ -667,13 +711,15 @@ def run():
             assert page.locator('#selection').is_hidden() and page.locator('#processing').is_hidden()
             assert page.locator('#mediaInfo').inner_text() == ''
             # The menu reports the web release, not an assumed Windows version.
-            assert page.locator('#vortexVersion').text_content() == 'v1.0.4'
+            assert page.locator('#vortexVersion').text_content() == 'v1.0.5'
             assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.1'
+            if width == 1280:
+                verify_local_video_links(page, api)
             if width == 390:
                 api.server_version = '1.0.2'
                 refresh(page)
                 assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.2'
-                assert page.locator('#vortexVersion').text_content() == 'v1.0.4'
+                assert page.locator('#vortexVersion').text_content() == 'v1.0.5'
                 # Missing versions on older servers and malformed data
                 # are neutral; they neither block history nor inject markup.
                 for value in (None, '', '<img src=x onerror=alert(1)>', {'version':'1.0.1'}):
@@ -1082,7 +1128,7 @@ def run():
             assert page.locator('#navigation nav [aria-current]').count() == 0, 'Vortex should not link to itself'
             assert page.locator('#navigation .nav-brand-name').inner_text() == 'Vortex'
             version = page.locator('#navigation #vortexVersion')
-            assert version.inner_text() == 'v1.0.4'
+            assert version.inner_text() == 'v1.0.5'
             assert version.get_attribute('aria-label') == 'Vortex web app version ' + version.inner_text().removeprefix('v')
             name_box = page.locator('#navigation .nav-brand-name').bounding_box()
             version_box = version.bounding_box()

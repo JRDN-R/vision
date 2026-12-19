@@ -4,6 +4,7 @@ No source site, media service, or paid provider is contacted by these tests.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from html import unescape
 import os
@@ -16,7 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -88,6 +89,98 @@ class VortexAccountTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202, response.json)
         return response.json['id']
 
+    def agent(self, op, token, *, remote='127.0.0.1', headers=None, **fields):
+        return self.client.post('/api/vortex/profile-agent', json=dict(op=op, token=token, **fields),
+                                headers={'Host': '127.0.0.1:8765', **(headers or {})},
+                                environ_overrides={'REMOTE_ADDR': remote})
+
+    def pair_browser(self, owner, provider='facebook'):
+        code = self.client.post('/api/vortex/profiles', headers=owner, json={'provider': provider}).json['code']
+        self.assertEqual(self.agent('check', code).json['provider'], provider)
+        paired = self.agent('connect', code)
+        self.assertEqual(paired.status_code, 200, paired.json)
+        self.assertEqual(self.agent('connect', code).status_code, 403)
+        return paired.json['secret']
+
+    def test_profile_pairing_requires_local_helper_and_expires(self):
+        path = '/api/vortex/profiles'
+        self.assertEqual(self.client.post(path, headers=self.alice,
+                                         json={'provider': 'facebook', 'password': 'forbidden'}).status_code, 400)
+        response = self.client.post(path, headers=self.alice, json={'provider': 'instagram'})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        code = response.json['code']
+        for headers in [{'Host': 'server.example.org'}, {'Origin': 'https://jrdn-r.github.io'},
+                        {'X-Forwarded-For': '127.0.0.1'}, {'Sec-Fetch-Site': 'same-origin'}]:
+            self.assertEqual(self.agent('connect', code, headers=headers).status_code, 403)
+        self.assertEqual(self.agent('connect', code, remote='198.51.100.9').status_code, 403)
+        self.assertEqual(self.agent('check', code).json['provider'], 'instagram')
+        with patch('vortex_profiles.time.monotonic', return_value=time.monotonic() + response.json['expiresIn'] + 1):
+            self.assertEqual(self.agent('connect', code).status_code, 403)
+        self.assertEqual(self.client.get(path, headers=self.alice).json['linked'], [])
+
+    def test_profile_claim_is_account_bound_and_only_worker_stdin_receives_signed_url(self):
+        path = '/api/vortex/profiles'
+        post = 'https://www.facebook.com/share/v/abc123/'
+        media = 'https://video.xx.fbcdn.net/v/demo.mp4?oh=private%2Fsignature&tag=sd'
+        alice = self.pair_browser(self.alice)
+        self.assertEqual(self.client.get(path, headers=self.alice).json, {'linked': ['facebook']})
+        self.assertEqual(self.client.get(path, headers=self.bob).json, {'linked': []})
+        with patch.object(self.service, 'capability', return_value={'ready': True, 'engines': {'yt-dlp': True}}):
+            job = self.accepted(kind='inspect', input=post + '?ref=discard')
+            row = self.service.row(job)
+            self.assertEqual(row['engine'], 'profile:' + self.service.profiles.binding('firebase:alice', 'facebook'))
+            # Request JSON cannot opt another user into Alice's profile.
+            other = self.accepted(headers=self.bob, input=post, engine=row['engine'], profileMedia=True)
+            self.assertFalse(self.service.row(other)['engine'].startswith('profile:'))
+        bob = self.pair_browser(self.bob)
+        with server.connect_db() as db:
+            db.execute("UPDATE vortex_jobs SET status='processing' WHERE id=?", (job,))
+        self.service.stop.clear()
+        child = MagicMock(returncode=0)
+        captured = {}
+
+        def start(args, **kwargs):
+            captured['request'] = json.loads(Path(args[-1]).read_text(encoding='utf-8'))
+            captured['args'] = args
+            captured['stdin'] = kwargs['stdin']
+            kwargs['stdout'].write((json.dumps(dict(complete=True, media={'url': post})) + '\n').encode())
+            kwargs['stdout'].flush()
+            return child
+
+        with patch('vortex.WindowsJob'), patch.object(self.service, 'terminate'), \
+                patch('vortex.subprocess.Popen', side_effect=start), ThreadPoolExecutor(max_workers=1) as executor:
+            task = executor.submit(self.service.process, row)
+            try:
+                deadline = time.monotonic() + 5
+                while True:
+                    claim = self.agent('poll', alice).json
+                    if claim or task.done() or time.monotonic() > deadline:
+                        break
+                    time.sleep(.02)
+                self.assertEqual(claim['post'], post)
+                self.assertEqual(self.agent('poll', alice).json, {})
+                self.assertEqual(self.agent('poll', bob).json, {})
+                result = {'task': claim['task'], 'url': media}
+                self.assertEqual(self.agent('result', bob, **result).status_code, 409)
+                self.assertEqual(self.agent('result', alice, **result).status_code, 200)
+                task.result(timeout=5)
+                self.assertEqual(self.agent('result', alice, **result).status_code, 409)
+            finally:
+                self.service.stop.set()
+        self.assertEqual(self.service.row(job)['status'], 'complete')
+        self.assertIs(captured['request']['profileMedia'], True)
+        self.assertEqual(captured['stdin'], subprocess.PIPE)
+        child.stdin.write.assert_called_once_with(media.encode() + b'\n')
+        history = self.client.get('/api/vortex/jobs', headers=self.alice).get_data(as_text=True)
+        for secret in (alice, bob, 'fbcdn.net', 'private%2Fsignature', row['engine']):
+            self.assertNotIn(secret, history + json.dumps(captured))
+        self.assertEqual(self.client.delete(path, headers=self.alice, json={'provider': 'facebook'}).status_code, 200)
+        self.assertEqual(self.agent('poll', alice).status_code, 403)
+        self.assertEqual(self.agent('poll', bob).status_code, 200)
+        with self.assertRaises(vortex.ProfileError):
+            self.service.profiles.resolve(row)
+
     def complete(self, job, content=b'private-media-bytes', title='Private media'):
         directory = self.service.root / job
         directory.mkdir(exist_ok=True)
@@ -127,6 +220,9 @@ class VortexAccountTests(unittest.TestCase):
         self.assertEqual(trial.status_code, 403, trial.json)
         guest = {'Authorization': 'Bearer trial_retired'}
         endpoints = [
+            ('get', '/api/vortex/profiles', None),
+            ('post', '/api/vortex/profiles', {'provider': 'facebook'}),
+            ('delete', '/api/vortex/profiles', {'provider': 'facebook'}),
             ('get', '/api/vortex/capabilities', None),
             ('get', '/api/vortex/jobs', None),
             ('post', '/api/vortex/jobs', {'input': 'test', 'kind': 'inspect', 'requestId': 'blocked'}),

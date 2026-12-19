@@ -26,7 +26,7 @@ function harness({ios=false, configured=false, storage=new Map()}={}) {
   if (configured) storage.set('vortex:moises-shortcut:v1','ready');
   const node = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
   const document = {hidden:false, getElementById:node, querySelector:()=>null, querySelectorAll:()=>[], addEventListener() {}, body:element(), createElement:element};
-  const sandbox = {URL, Blob, File, AbortController, crypto:{randomUUID}, document,
+  const sandbox = {URL, Blob, File, atob, AbortController, crypto:{randomUUID}, document,
     navigator:{userAgent:ios?'iPhone':'',canShare:()=>true, share:async data=>shared.push(data)}, matchMedia:()=>({matches:true,addEventListener(){}}),
     setTimeout:()=>1, clearTimeout() {}, request:async (route, options={}) => {
       calls.push({route, options});
@@ -438,6 +438,65 @@ test('generic provider errors do not present a login dialog', () => {
   assert.equal(h.node('openPost').hidden,true);
 });
 
+test('signed Meta videos stay in the browser on paste and manual submission', async () => {
+  const info = btoa(JSON.stringify({vencode_tag:'xpv_progressive.FACEBOOK.sd'}));
+  const files = [
+    'https://video.test.fbcdn.net/v/movie.mp4?oh=a%2Bb%2Fc%3D&oe=FFFFFFFF&tag=sd&efg='+encodeURIComponent(info),
+    'https://scontent-a.cdninstagram.com/video.MOV?token='+'a'.repeat(2600),
+    'https://video.test.fbcdn.net/movie.m4v'
+  ];
+  for (const ios of [false,true]) for (const file of files) for (const pasted of [true,false]) {
+    const h = harness({ios});
+    h.node('sourceInput').value = file;
+    h.evaluate('submitSource('+pasted+')');
+    const dialog = h.node('localVideoDialog');
+    assert.equal(dialog.open,true);
+    assert.equal(h.node('sourceInput').value,'');
+    assert.equal(h.node('localVideoLink').href,file);
+    assert.match(h.node('localVideoInstructions').textContent,ios ? /hold/ : /Right-click/);
+    h.sandbox.file = file;
+    await assert.rejects(h.evaluate("submitJob('download', file)"), /browser/);
+    assert.equal(h.calls.length,0);
+    assert.equal(h.launched.length,0);
+    h.evaluate('clearPostHelp()');
+    assert.equal(dialog.open,false);
+  }
+});
+
+test('invalid, partial, DASH and expired Meta addresses never become public jobs', async () => {
+  const h = harness();
+  const root = 'https://video.xx.fbcdn.net/';
+  const dash = btoa(JSON.stringify({vencode_tag:'dash_h264'}));
+  for (const file of [
+    root+'clip.mp4?byte%73tart=0&byteend=993', root+'clip.mp4?range=0-32',
+    root+'chunk42.mp4', root+'clip.mp4?tag=dash_h264', root+'clip.mp4?efg='+encodeURIComponent(dash),
+    root+'clip.mp4?oe=00000001', root+'clip.mp4?bad=%', root+'clip.mp4#x',
+    root+'clip.mp4?token='+'a'.repeat(8192), root+'video.mp4?byte_end=3',
+    'https://user@video.fbcdn.net/file.mp4', 'https://video.fbcdn.net:444/file.mp4',
+    'https://video.fbcdn.net.evil.invalid/a.mp4', 'https://video.fbcdn.net:x/a.mp4',
+    'http://scontent.cdninstagram.com/v.mp4','https://scontent.cdninstagram.com/v.m3u8'
+  ]) {
+    h.node('sourceInput').value = file;
+    h.evaluate('submitSource()');
+    assert.ok(!h.node('localVideoDialog').open);
+    assert.equal(h.node('sourceInput').value,'');
+    assert.match(h.node('notice').textContent,/complete|expired/);
+  }
+  await tick();
+  assert.equal(h.calls.length,0);
+});
+
+test('the existing explicit Instagram download wrapper still reaches its adapter unchanged', async () => {
+  const h = harness();
+  const file = 'https://scontent.cdninstagram.com/movie.mp4?oh=a%2Bb&oe=FFFFFFFF';
+  const wrapper = 'https://dl.videodropper.app/?url='+encodeURIComponent(file);
+  h.node('sourceInput').value = wrapper;
+  h.evaluate('submitSource(true)');
+  await tick();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].options.body.input,wrapper);
+});
+
 test('ordinary links, desktop and the native app keep automatic paste lookup', async () => {
   for (const mode of ['ordinary','desktop','native']) {
     const h = harness({ios:mode !== 'desktop'});
@@ -450,4 +509,23 @@ test('ordinary links, desktop and the native app keep automatic paste lookup', a
     assert.equal(h.calls[0].options.body.input, source);
     assert.ok(!h.node('postDialog').open);
   }
+});
+
+test('paired Safari explains the server lookup and keeps provider sign-in on the PC', async () => {
+  const h = harness({ios:true});
+  const post = 'https://www.facebook.com/share/v/clip/';
+  h.node('sourceInput').value = post;
+  h.evaluate("state.browserProfiles=['facebook'];submitSource(true)");
+  assert.equal(h.calls.length, 0);
+  assert.match(h.node('postLookupInfo').textContent,/saved Facebook browser/);
+  assert.match(h.node('privateOptions').textContent,/Manage saved browser/);
+  h.evaluate('submitSource()');
+  await tick();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].options.body.input, post);
+  assert.equal(h.calls[0].options.body.profileMedia, undefined);
+  h.evaluate("offerPostHelp($('sourceInput').value,'Sign in again on the server PC.',true)");
+  assert.equal(h.node('safariActions').hidden, true);
+  assert.equal(h.node('openPost').hidden, true);
+  assert.match(h.node('postDescription').textContent,/reconnect on the server PC/);
 });

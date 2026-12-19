@@ -244,4 +244,9 @@ body::before {
 #postNativeOptions{padding:4px 0}
 #postNativeOptions summary{padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}
 #postNativeOptions .text-button{display:flex;align-items:center}
-#postCopyFallback{width:100%;min-width:0;font-size:16px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px}
+#postCopyFallback,#browserCode{width:100%;min-width:0;font-size:16px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px}
+
+#browserCode{font:15px ui-monospace,monospace}
+#browserDialog:has(#browserPairing:not([hidden])) #browserPair{display:none}
+#browserDialog .text-button{display:inline-block;font-size:14px}
+#accountSignOut{margin-top:12px}

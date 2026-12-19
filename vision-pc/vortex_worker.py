@@ -1086,6 +1086,48 @@ def verify_result(result, request):
     return result
 
 
+def run_profile_media(request, url):
+    """Consume a short-lived media address without handing it to public extractors."""
+    import requests
+    from vortex_adapters import copy_stream, finish_artifact
+    from vortex_meta import media_url, meta_post
+    from vortex_race import public_result
+
+    post = meta_post(request.get('input'))
+    if (request.get('profileMedia') is not True or request.get('kind') not in ('inspect', 'download')
+            or not post or post[1] != request['input'] or not url or media_url(url) != url):
+        raise WorkerError('Invalid browser video.')
+
+    artifact = Path(request['directory']) / 'source.mp4'
+    limit = int(request['maxBytes'])
+    # The socket guard is installed by main(). Use a fresh client, no system
+    # proxy, netrc, browser cookies, or redirects. Require a whole response
+    # even if the CDN returns HTTP 206 for a complete file.
+    with requests.Session() as session:
+        session.trust_env = False
+        with session.get(url, allow_redirects=False, stream=True, timeout=(10, 25),
+                         headers={'Accept-Encoding': 'identity'}) as response:
+            headers = response.headers
+            length = int(headers.get('Content-Length', 0))
+            if (response.status_code not in (200, 206) or not 0 < length <= limit
+                    or headers.get('Content-Type', '').split(';')[0].strip().lower() != 'video/mp4'
+                    or headers.get('Content-Encoding', 'identity').lower() != 'identity'
+                    or ((response.status_code == 206 or 'Content-Range' in headers)
+                        and headers.get('Content-Range') != f'bytes 0-{length-1}/{length}')):
+                raise WorkerError('A complete MP4 was unavailable.')
+            copy_stream(response, artifact, length)
+    with artifact.open('rb') as data:
+        if data.read(8)[4:] != b'ftyp' or artifact.stat().st_size != length:
+            raise WorkerError('Invalid browser video.')
+    provider = post[0].capitalize()
+    media = dict(title=provider + ' video', url=post[1], source=provider,
+                 mediaType='video', quality=request['quality'], ext='mp4')
+    result = verify_result(finish_artifact(artifact, media, request), request)
+    if request['kind'] == 'inspect':
+        (artifact.parent / result.pop('filename')).unlink()
+    return public_result(result)
+
+
 def run(request):
     directory = Path(request["directory"]).resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -1127,7 +1169,21 @@ def main():
             # to optional engines isolated from Vision's core dependencies.
             sys.path.insert(0, str(Path(request["packagesPath"]).resolve()))
         with open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stdout(null), contextlib.redirect_stderr(null):
-            if args.adapter:
+            if request.get('profileMedia') is True:
+                # Never include signed links in the command line, request.json,
+                # event stream, or generic provider failure messages.
+                try:
+                    line = sys.stdin.readline(8194)
+                    if args.adapter or not line.endswith('\n') or len(line) > 8193:
+                        raise WorkerError('Invalid browser response.')
+                    emit(**run_profile_media(request, line[:-1]))
+                except DurationLimitError:
+                    raise
+                except Exception:
+                    emit(error='The connected browser could not retrieve a complete video. Reopen the post and try again.',
+                         category='invalid_media')
+                    return 1
+            elif args.adapter:
                 adapter = next(a for a in ADAPTERS if a.name == args.adapter)
                 if not adapter.compatible(request['input']) or not adapter.configured(request):
                     raise WorkerError('This source is unavailable.')
