@@ -1,4 +1,4 @@
-import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.4&rev=moises.1';
+import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.5&rev=moises.1';
 import '../mobile-menu-swipe.js?rev=swipe.1';
 
 const $ = id => document.getElementById(id);
@@ -33,13 +33,16 @@ function expiryLabel(value) { const remaining = seconds(value) - Date.now(); if 
 function sourceLabel(media) { if (media?.source) return String(media.source); try { return new URL(media?.url).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function titleFor(job) { return job.media?.title || job.title || (job.kind === 'inspect' ? 'Finding media' : job.input) || 'Media download'; }
 function notice(message = '', error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
-// Keep signed-in playback on the device. The public queue only needs a post.
+// Keep direct playback links out of the public queue.
 function clearPostHelp() {
   state.nativePostJob = null;
+  if ($('localVideoDialog').open) $('localVideoDialog').close();
+  $('localVideoLink').removeAttribute('href');
   $('postHint').hidden = true;
   $('privateOptions').onclick = null;
   $('postHelp').hidden = true;
   $('postHelp').onclick = null;
+  $('postBrowsers').onclick = null;
   $('copyPost').onclick = null;
   $('postCopyFallback').value = '';
   $('postCopyFallback').hidden = true;
@@ -63,6 +66,11 @@ function showPostOptions(post, source = '') {
   // An ordinary provider link can launch the Facebook or Instagram app.
   // Neither app can hand playback back to this web page.
   const apple = isAppleBrowser();
+  $('postBrowsers').onclick = () => {
+    if (!current()) return;
+    dialog.close();
+    openBrowserSettings(post.provider.toLowerCase());
+  };
   $('safariActions').hidden = !apple;
   $('postNativeOptions').open = false;
   $('postCopyFallback').value = '';
@@ -105,7 +113,7 @@ function showPostOptions(post, source = '') {
     phone.onclick = null;
     $('postDescription').textContent = native
       ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
-      : 'This site can’t use your ' + post.provider + ' login. Check whether the post offers its own download option.';
+      : 'Pair your ' + post.provider + ' browser on the server PC to use your saved sign-in for post links.';
     $('postDetails').textContent = native
       ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
       : 'Opening the post won’t start a Vortex download.';
@@ -120,10 +128,32 @@ function showPostOptions(post, source = '') {
   }
   if (!dialog.open) dialog.showModal();
 }
+function showLocalVideo(input) {
+  clearPostHelp();
+  $('sourceInput').value = '';
+  const file = vortexMediaURL(input);
+  if (!file) {
+    notice('Use a complete Facebook or Instagram video file link. A stream or partial clip cannot be saved here.', true);
+    return;
+  }
+  const expiry = new URL(file).searchParams.get('oe');
+  if (/^[a-f0-9]{8}$/i.test(expiry) && parseInt(expiry, 16) * 1000 <= Date.now()) {
+    notice('This video link has expired. Play the video again and copy a fresh link.', true);
+    return;
+  }
+  notice();
+  $('localVideoLink').href = file;
+  $('localVideoInstructions').textContent = isAppleMobile()
+    ? 'Touch and hold the link, then choose Download Linked File.'
+    : 'Right-click the link and choose Save Link As or Download Linked File.';
+  $('localVideoDialog').showModal();
+}
 // A paste alone must not send a potentially private post to the worker.
 // The arrow / Enter explicitly checks it without opening another app.
 function submitSource(pasted = false) {
   const input = $('sourceInput').value.trim();
+  if (vortexIsMediaInput(input)) return showLocalVideo(input);
+  if (input.length > 2048) return notice('Use a shorter link or search phrase.', true);
   const post = isAppleBrowser() && vortexPost(input);
   if (post && user()) {
     if (pasted) {
@@ -170,6 +200,7 @@ function settleAuth(identity) {
   $('application').removeAttribute('aria-busy');
 }
 async function accountChanged(identity) {
+  resetBrowserDialog();
   clearPostHelp();
   state.memberUID='';$('application').inert=true;$('application').hidden=true;$('authRestoring').hidden=false;
   resetMoisesHandoff();
@@ -259,6 +290,75 @@ function setMenu(open, focus = true) {
   if (focus) (state.menu ? $('closeMenu') : $('menuButton')).focus({preventScroll:true});
 }
 function closeMenu(focus = true) { setMenu(false, focus); }
+// A pairing code authorizes one provider on this account. It never carries a login.
+let browserRequest = 0, codeExpiry;
+function clearBrowserCode() {
+  clearTimeout(codeExpiry);
+  $('browserCode').value = '';
+  $('browserPairing').hidden = true;
+}
+function resetBrowserDialog() {
+  browserRequest++;
+  clearBrowserCode();
+  $('browserStatus').textContent = '';
+  $('browserDisconnect').hidden = true;
+}
+async function browserSettings(method = 'GET') {
+  const dialog = $('browserDialog'), provider = $('browserProvider').value;
+  const epoch = accountEpoch(), revision = ++browserRequest;
+  const current = () => dialog.open && epoch === accountEpoch() && revision === browserRequest;
+  const name = provider === 'facebook' ? 'Facebook' : 'Instagram';
+  clearBrowserCode();
+  $('browserPair').disabled = true;
+  $('browserDisconnect').hidden = true;
+  $('browserStatus').textContent = 'Checking the server…';
+  try {
+    const result = await request('/vortex/profiles', {method, body:method === 'GET' ? undefined : {provider}});
+    if (!current()) return;
+    if (method === 'POST') {
+      if (!/^[A-Za-z0-9_-]{24}$/.test(result.code || '')) throw new Error('Update Vision PC before pairing.');
+      $('browserCode').value = result.code;
+      $('browserPairing').hidden = false;
+      $('browserStatus').textContent = 'Enter this one-time code on your own server PC within 10 minutes. Do not share it.';
+      codeExpiry = setTimeout(() => { if (current()) void browserSettings(); }, 600000);
+      return;
+    }
+    const paired = method === 'GET' && result.linked?.includes(provider);
+    $('browserPair').textContent = paired ? 'Reconnect ' + name : 'Get pairing code';
+    $('browserDisconnect').hidden = !paired;
+    $('browserStatus').textContent = paired
+      ? name + ' is paired. Paste a post in Vortex and use the arrow to look it up.'
+      : name + ' is disconnected. The server can only check public posts.';
+    $('browserPair').disabled = false;
+  } catch (error) {
+    if (current()) $('browserStatus').textContent = error.status === 404
+      ? 'Update Vision PC to Vortex 1.0.5 or later before pairing.' : error.message;
+  }
+}
+function openBrowserSettings(provider = 'facebook') {
+  $('browserProvider').value = provider;
+  $('browserDialog').showModal();
+  void browserSettings();
+}
+$('browserDialog').addEventListener('close', resetBrowserDialog);
+$('browserProvider').onchange = () => void browserSettings();
+$('browserPair').onclick = () => void browserSettings('POST');
+$('browserCopy').onclick = async () => {
+  const code = $('browserCode').value;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    if ($('browserCode').value === code) $('browserStatus').textContent = 'Copied. Only enter this code on your server PC.';
+  } catch { $('browserCode').select(); }
+};
+$('browserCheck').onclick = () => void browserSettings();
+$('browserDisconnect').onclick = async () => {
+  const revision = browserRequest;
+  if (await confirmAction('Stop using this browser for new lookups? To erase the saved login too, run Remove on the server PC.', 'Disconnect browser?') &&
+      revision === browserRequest && $('browserDialog').open) void browserSettings('DELETE');
+};
+$('accountBrowsers').onclick = () => openBrowserSettings();
+
 function openAccount() { closeMenu(false); $('accountDialog').showModal(); void loadProfile(); }
 function confirmAction(description, title = 'Are you sure?') {
   const dialog = $('confirmDialog'); $('confirmTitle').textContent = title; $('confirmDescription').textContent = description;
@@ -327,6 +427,8 @@ async function loadOlder() {
   finally { if (epoch === accountEpoch()) $('loadOlder').disabled = false; }
 }
 async function submitJob(kind, input, quality = state.quality, options = {}) {
+  // Also guard retry, search results and background quality refreshes.
+  if (vortexIsMediaInput(input)) throw new Error('Paste the video link into Vortex to save it directly in your browser.');
   const key = JSON.stringify([kind, input, quality, options]);
   let requestId = state.requestIds.get(key);
   if (!requestId) { requestId = crypto.randomUUID ? crypto.randomUUID() : 'vx-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2); state.requestIds.set(key, requestId); }
@@ -1126,6 +1228,9 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Tab') { const elements = [...$('navigation').querySelectorAll('a,button')], first = elements[0], last = elements.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }
 });
 $('sourceForm').onsubmit = event => { event.preventDefault(); submitSource(); };
+$('localVideoDialog').onclose = () => {
+  if (!$('localVideoDialog').open) $('localVideoLink').removeAttribute('href');
+};
 $('sourceInput').addEventListener('paste', () => { setTimeout(() => submitSource(true), 0); });
 $('sourceInput').addEventListener('input', clearPostHelp);
 $('sourceInput').addEventListener('input', () => { if (state.searchQuery && $('sourceInput').value.trim() !== state.searchQuery) { resetSearch(); $('searchResults').hidden = true; } if (state.selected && $('sourceInput').value.trim() !== state.selected.url) { clearTimeout(state.qualityTimer); discardQueuedDownload(); finishQualityRefresh(); state.selected = null; $('selection').hidden = true; renderDownloadStatus(); } });
@@ -1146,7 +1251,7 @@ $('reexportMode').onchange = () => { const job = getJob(state.actionId); if (job
 $('reexportSubmit').onclick = submitReexport;
 function handleSaveFile(event) { if (!state.ticket || seconds(state.ticket.expiresAt) <= Date.now() + 5000) { event.preventDefault(); const job = getJob(state.actionId), epoch = state.actionEpoch; if (job) void prepareTicket(job, epoch).then(() => { if (actionCurrent(job.id, epoch)) $('actionStatus').textContent = 'Download refreshed. Tap Save file again.'; }).catch(error => { if (actionCurrent(job.id, epoch)) $('actionStatus').textContent = error.message; }); } }
 $('saveFile').onclick = handleSaveFile;
-window.addEventListener('pagehide', () => { resetMoisesHandoff(); state.visitEpoch++; state.sessionJobs.clear(); renderJobs(); renderProcessing(); });
+window.addEventListener('pagehide', () => { if ($('browserDialog').open) { resetBrowserDialog(); $('browserDialog').close(); }  resetMoisesHandoff(); state.visitEpoch++; state.sessionJobs.clear(); renderJobs(); renderProcessing(); });
 window.addEventListener('online', () => void refresh()); window.addEventListener('offline', () => { showServerVersion(); $('connectionStatus').textContent = 'You are offline. Accepted jobs continue on FUPCJ Server.'; $('connectionStatus').classList.add('offline'); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(state.timer); else { checkAutoSaves(); void refresh(); void loadProfile(); } }); window.addEventListener('pageshow', () => { if (user()) { checkAutoSaves(); void refresh(); void loadProfile(); } });
 // Same touch thresholds and protections as Vision and Venture.

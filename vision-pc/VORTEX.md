@@ -38,33 +38,86 @@ History download failures remain visible in Vortex, without a Vision notificatio
 not need its engines or Docker services reinstalled. The updater includes
 `vortex_imports.py`; the UI detects older processors and asks for the update.
 
-## Facebook or Instagram sign-in
+## Connect a server browser
 
-On iPhone, the arrow looks up the post on the public worker. The private
-option lets you copy the clean post link into Safari instead. Set up
-[Vortex Safari](https://jrdn-r.github.io/vision/vortex/safari/) once in Apple
-Shortcuts. On the playing post, choose **Share → Vortex Safari**. If a direct
-video link appears, hold it and select **Download Linked File**.
-This works independently of the installed Vision app. **Share → Vortex** is
-a separate extension that requires the signed iPhone build.
-Neither route sends the signed playback address or login to the worker.
+Vortex **1.0.5** can use a dedicated, signed-in Edge profile on the Windows
+processor for Facebook and Instagram post links. Only pair a trusted PC and
+your own Vortex account. Anyone with access to that Windows account or
+administrator access to that PC could use the signed-in browser. Enable this
+only where keeping a personal sign-in is appropriate.
 
-When a public post lookup or download fails because the server cannot access the
-media, Vortex offers recovery options. The [updated iPhone viewer](../ios/README.md#private-facebook-videos-and-instagram-reels)
-can save a supported video on the device during signed-in playback. Ordinary
-browser tabs can use the site's own download option where available. The
-Vision board can import a saved video after you explicitly select it and
-choose Apply. This feature needs no server credentials, cookies or worker update.
+1. Update the existing FUPCJ processor in **Administrator PowerShell**. Publishing
+   the website does not update the Windows installation.
+
+   ```powershell
+   $Setup = Join-Path $env:TEMP 'Setup-Vision-PC.ps1'
+   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/JRDN-R/vision/main/vision-pc/Setup-Vision-PC.ps1' -OutFile $Setup
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Setup -Action Update
+   ```
+
+2. Open a **regular, unelevated PowerShell** window on that PC as the user who
+   will keep the browser connected. The helper needs Edge, Python 3.13 with
+   pip and the launcher, and the standard local processor port 8765. The
+   optional `-StartAtLogon` switch starts it each time this user signs in.
+
+   ```powershell
+   $Connect = Join-Path $env:TEMP 'Connect-Vortex.ps1'
+   Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/JRDN-R/vision/main/vision-pc/Connect-Vortex.ps1' -OutFile $Connect
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Connect -Action Pair -StartAtLogon
+   ```
+
+3. In [Vortex](https://jrdn-r.github.io/vision/vortex/), open your profile
+   picture, choose **Saved browsers**, select the site and tap **Get pairing
+   code**. Enter it in the waiting PowerShell window within ten minutes.
+   Check the Vortex account shown before confirming. Never use a code someone
+   else sends you. Sign in directly on the provider's site in the new Edge
+   window. Complete any verification, leave the signed-in page open and press
+   Enter in PowerShell. Repeat pairing for the other site if needed.
+4. Keep that Windows user signed in and the PC awake. In Vortex on Safari or
+   desktop, paste a post URL and press the arrow. Choose **Download** after
+   inspection. No Vision installation, Shortcut or pasted credentials are
+   required on the phone. Only save videos you have permission to copy.
+
+**Paired** means the connection is registered. When the server requests a
+supported post for that Vortex account, the helper opens it in the dedicated
+profile and watches playback for an identifiable complete MP4. Multiple
+players, login challenges, blocked downloads, DRM and fragmented-only playback
+can prevent a result. If the session expires, choose **Reconnect** and repeat
+pairing. Public lookup stays available for unpaired providers.
+
+The ordinary Vortex queue retains the post, job details and completed file
+under its existing limits. The helper passes the temporary media link through
+local memory to a guarded worker. It never exports the browser's cookies or
+passwords. The worker accepts a complete file from the named CDN without
+redirects and verifies it locally. A link requiring an extra browser session
+at download time can fail. This mode applies to Vortex lookups and downloads.
+Board imports continue to use the public worker.
+
+To stop new lookups, choose **Disconnect** in Saved browsers. This revokes
+the pairing. It leaves the browser profile on the PC. To erase that profile,
+run the second command block with `-Action Remove` in place of
+`-Action Pair -StartAtLogon` and choose the site. To leave the profile in
+place and disable automatic startup, use `-Action Stop`. Use `-Action Start`
+to resume. Pairing replaces any older profile for the same site in that
+Windows account.
+
+### Direct links and iPhone alternatives
+
+If you already have a direct Facebook or Instagram MP4 link, paste it into
+Vortex. Hold or right-click the displayed link and choose **Download Linked
+File** or **Save Link As**. Raw signed file links stay out of the normal queue
+and history. They can expire. Never share a capture or temporary URL publicly.
+
+An unpaired iPhone can also use [Vortex Safari](https://jrdn-r.github.io/vision/vortex/safari/)
+on the signed-in post. **Share → Vortex Safari** checks the visible player
+for a direct file. **Share → Vortex** is a separate extension that requires
+an active [Vision iPhone app](../ios/README.md#private-facebook-videos-and-instagram-reels).
 
 ## Version
 
-Current proposed release: **v1.0.3**. This update builds on v1.0.2
-and adds a guarded fallback for direct, time-limited Instagram CDN MP4s and
-explicitly supplied VideoDropper download links. It does not send regular
-Instagram post or Reel links to VideoDropper, does not require source-account
-cookies, and does not guarantee that every Instagram original URL can be
-resolved. The backend must be updated on FUPCJ for the new adapter to work.
-No new download packages or Docker service are required.
+Vortex 1.0.5 adds the optional paired browser and local saving for direct
+Meta file links. The existing Instagram worker adapter remains available for
+explicit supported relay links and older clients.
 
 Vortex starts its own release numbering at **v1.0.0**, independent of Vision's
 version. Open the side menu to see the web version directly beneath the Vortex
@@ -282,8 +335,8 @@ No engine configuration comes from a browser request.
 
 Engine presence is not proof that a provider accepts anonymous requests. Missing
 packages, failed imports, unhealthy services and per-source failures are isolated.
-Spotify audio remains matched audio, not Spotify's original stream. DRM, private
-accounts, browser-cookie collection, CAPTCHA bypass, live streams and unbounded
+Spotify audio remains matched audio, not Spotify's original stream. The public engines cannot use private sign-ins. DRM,
+browser-cookie collection, CAPTCHA bypass, live streams and unbounded
 playlists are not supported. Optional Spotify credentials continue to be scoped
 to the Spotify child; no Firebase tokens or unrelated credentials are forwarded.
 

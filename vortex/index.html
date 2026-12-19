@@ -30,14 +30,14 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="icon" type="image/png" href="../vortex_character.png">
-  <link rel="stylesheet" href="../web/vortex/vortex.css?v=1.0.4&amp;rev=safari.2">
-  <link rel="stylesheet" href="../web/vortex/sidebar-brand.css?v=1.0.4">
+  <link rel="stylesheet" href="../web/vortex/vortex.css?v=1.0.5&amp;rev=safari.2">
+  <link rel="stylesheet" href="../web/vortex/sidebar-brand.css?v=1.0.5">
   <link rel="stylesheet" href="../web/vortex/header-lockup.css">
   <script defer src="../web/orientation-lock.js"></script>
   <script defer src="../web/vendor/firebase.js"></script>
   <script defer src="../web/vendor/lottie_svg.min.js"></script>
-  <script defer src="../web/vortex-post.js?rev=post.1"></script>
-  <script type="module" src="../web/vortex/app.js?v=1.0.4&amp;rev=post.3"></script>
+  <script defer src="../web/vortex-post.js?rev=media.1"></script>
+  <script type="module" src="../web/vortex/app.js?v=1.0.5&amp;rev=media.1"></script>
 </head>
 <body>
   <!-- Restore the shared Vision session before deciding whether sign-in is needed. -->
@@ -66,7 +66,8 @@
       <form id="sourceForm" class="source-form" role="search">
         <label class="sr-only" for="sourceInput">Search for media or paste a URL</label>
         <svg class="link-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.75" cy="10.75" r="6.25"/><path d="m15.4 15.4 4.6 4.6"/></svg>
-        <input id="sourceInput" type="text" inputmode="text" enterkeyhint="search" placeholder="Search or paste a URL" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="2048" required>
+        <!-- One extra character makes an overlong paste detectable before a signed URL can be used. -->
+        <input id="sourceInput" type="text" inputmode="text" enterkeyhint="search" placeholder="Search or paste a URL" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="8193" required>
         <button id="sourceSubmit" class="icon-button" type="submit" aria-label="Find media"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>
       </form>
       </div>
@@ -106,7 +107,7 @@
     </main>
     <button id="menuScrim" class="menu-scrim" type="button" aria-label="Close menu" tabindex="-1" hidden></button>
     <aside id="navigation" class="navigation" aria-label="Main navigation" tabindex="-1" hidden inert>
-      <div class="nav-heading"><div class="nav-brand"><span class="nav-brand-head" aria-hidden="true"><img src="../vortex_character.png" alt="" width="33" height="45"></span><div class="nav-brand-copy"><span class="nav-brand-name">Vortex</span><span id="vortexVersion" class="nav-brand-version" aria-label="Vortex web app version 1.0.4">v1.0.4</span></div></div><button id="closeMenu" class="icon-button" type="button" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+      <div class="nav-heading"><div class="nav-brand"><span class="nav-brand-head" aria-hidden="true"><img src="../vortex_character.png" alt="" width="33" height="45"></span><div class="nav-brand-copy"><span class="nav-brand-name">Vortex</span><span id="vortexVersion" class="nav-brand-version" aria-label="Vortex web app version 1.0.5">v1.0.5</span></div></div><button id="closeMenu" class="icon-button" type="button" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
       <nav aria-label="Other apps"><a href="../?view=vision">Vision</a><a href="../?view=venture">Venture</a></nav>
       <section class="nav-history" aria-labelledby="historyTitle">
         <div class="nav-history-divider" aria-hidden="true"></div>
@@ -121,13 +122,37 @@
     </aside>
   </div>
 
-  <dialog id="accountDialog" class="modal"><div class="modal-heading"><h2>Your account</h2><button class="icon-button close-dialog" type="button" aria-label="Close account">×</button></div><p id="accountName"></p><p id="accountEmail" class="fine-print"></p><p class="fine-print">Your media and history belong to this account.</p><p id="serverVersion" class="fine-print">Vortex server version unavailable.</p><button id="accountSignOut" class="secondary" type="button">Sign out</button></dialog>
+  <dialog id="accountDialog" class="modal"><div class="modal-heading"><h2>Your account</h2><button class="icon-button close-dialog" type="button" aria-label="Close account">×</button></div><p id="accountName"></p><p id="accountEmail" class="fine-print"></p><p class="fine-print">Your media and history belong to this account.</p><p id="serverVersion" class="fine-print">Vortex server version unavailable.</p><div class="action-list"><button class="primary" id="accountBrowsers" type="button">Saved browsers</button></div><button id="accountSignOut" class="secondary" type="button">Sign out</button></dialog>
   <dialog id="actionDialog" class="modal action-dialog"><div class="modal-heading"><h2 id="actionTitle">Media actions</h2><button class="icon-button close-dialog" type="button" aria-label="Close media actions">×</button></div><p id="actionStatus" class="fine-print" role="status"></p><div class="action-list"><button id="postAction" class="primary" type="button" aria-haspopup="dialog" aria-controls="postDialog" hidden></button><a id="saveFile" class="primary action-link" hidden>Download</a><button id="shareFile" class="secondary" type="button" hidden>Prepare to share</button><button id="retryJob" class="secondary" type="button" aria-expanded="false" aria-controls="reexportPanel" hidden>Re-export · change format</button><section id="reexportPanel" class="reexport-panel" aria-label="Re-export options" hidden><p class="fine-print">Create a new export from the original source. Your existing file stays unchanged.</p><label id="reexportModeRow" class="reexport-field"><span>Media type</span><select id="reexportMode"><option value="video">Video</option><option value="audio">Audio only</option></select></label><label id="reexportFormatRow" class="reexport-field"><span>File format</span><select id="reexportFormat"></select></label><label id="reexportQualityRow" class="reexport-field"><span>Quality</span><select id="reexportQuality"><option value="small">Small</option><option value="balanced">Balanced</option><option value="max">Max</option></select></label><button id="reexportSubmit" class="primary" type="button">Queue re-export</button></section><button id="cancelJob" class="secondary" type="button" hidden>Cancel download</button><button id="deleteJob" class="danger" type="button">Delete</button></div></dialog>
+  <dialog id="browserDialog" class="modal" aria-labelledby="browserTitle">
+    <div class="modal-heading"><h2 id="browserTitle">Saved browsers</h2><button class="icon-button close-dialog" type="button" aria-label="Close saved browsers">×</button></div>
+    <p>Sign in once in a dedicated Edge window on the server PC. Vortex will use that browser for your post links from any device.</p>
+    <label class="reexport-field">Site<select id="browserProvider"><option value="facebook">Facebook</option><option value="instagram">Instagram</option></select></label>
+    <p class="fine-print">Only pair a PC you trust. Your sign-in stays on that PC. Downloads stay in your Vortex history for five days.</p>
+    <a class="text-button" href="https://github.com/JRDN-R/vision/blob/main/vision-pc/VORTEX.md#connect-a-server-browser" rel="noopener noreferrer" target="_blank">Server setup instructions ↗</a>
+    <p class="fine-print" id="browserStatus" role="status"></p>
+    <div class="action-list">
+      <div id="browserPairing" class="action-list" hidden>
+        <input id="browserCode" readonly aria-label="One-time pairing code" autocomplete="off" spellcheck="false">
+        <button class="primary" id="browserCopy" type="button">Copy code</button>
+        <button class="secondary" id="browserCheck" type="button">Check connection</button>
+      </div>
+      <button class="primary" id="browserPair" type="button" disabled>Get pairing code</button>
+      <button class="secondary" id="browserDisconnect" type="button" hidden>Disconnect</button>
+    </div>
+  </dialog>
+  <dialog id="localVideoDialog" class="modal" aria-labelledby="localVideoTitle" aria-describedby="localVideoInstructions">
+    <div class="modal-heading"><h2 id="localVideoTitle">Save video in this browser</h2><button class="icon-button close-dialog" type="button" aria-label="Close video link">×</button></div>
+    <p id="localVideoInstructions" class="fine-print"></p>
+    <div class="action-list"><a id="localVideoLink" class="primary action-link" target="_blank" rel="noopener noreferrer">Direct video link ↗</a></div>
+    <p class="fine-print">This link can expire. It stays out of the Vortex queue and download history.</p>
+  </dialog>
   <dialog id="postDialog" class="modal" aria-labelledby="postTitle" aria-describedby="postDescription">
     <div class="modal-heading"><h2 id="postTitle"></h2><button class="icon-button close-dialog" type="button" aria-label="Close post options">×</button></div>
     <p id="postDescription"></p>
     <p id="postDetails" class="fine-print" role="status"></p>
     <div class="action-list">
+      <button id="postBrowsers" class="secondary" type="button">Saved browsers on server PC</button>
       <a id="openPost" class="primary action-link" target="_blank" rel="noopener noreferrer"></a>
       <div id="safariActions" class="action-list" hidden>
         <button id="copyPost" type="button" class="primary">Copy post link</button>

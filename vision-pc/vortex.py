@@ -30,8 +30,10 @@ from flask import g, jsonify, request, send_file
 
 from uploaded_media import WindowsJob
 from vortex_network import engine_for, validate_input
+from vortex_meta import meta_post
+from vortex_profiles import BrowserProfiles, ProfileError
 
-VORTEX_VERSION = '1.0.4'
+VORTEX_VERSION = '1.0.5'
 RETENTION_SECONDS = 5 * 86400
 MAX_BYTES = 2 * 1024**3
 ACCOUNT_BYTES = 10 * 1024**3
@@ -54,6 +56,8 @@ class VortexJobs:
         self.worker_lock = threading.Lock()
         self.thread = None
         self._sweep_lock = threading.Lock()
+        self.profiles = BrowserProfiles(self)
+        self.profiles.routes()
         self.register_routes()
 
     @property
@@ -63,6 +67,7 @@ class VortexJobs:
     def initialize(self):
         self.root.mkdir(exist_ok=True, mode=0o700)
         with self.db() as db:
+            self.profiles.initialize(db)
             db.execute('''CREATE TABLE IF NOT EXISTS vortex_jobs (
                 id TEXT PRIMARY KEY, uid TEXT NOT NULL, request_id TEXT NOT NULL,
                 input TEXT NOT NULL, kind TEXT NOT NULL, quality TEXT NOT NULL,
@@ -187,6 +192,11 @@ class VortexJobs:
             value = validate_input(data.get('input', data.get('url')), kind, resolve=False)
         except ValueError as error:
             raise self.Error(str(error)) from None
+        # Never let request fields select an account, browser or engine. The
+        # server chooses its own binding for this verified user's Vortex jobs.
+        post = meta_post(value) if not purpose and uid.startswith('firebase:') else None
+        if post:
+            value = post[1]
         if options['searchPage'] and (kind != 'inspect' or value.lower().startswith(('http://', 'https://', 'spotify:'))):
             raise self.Error('Search pages apply only to YouTube and YouTube Music searches.')
         with self.db() as db:
@@ -205,7 +215,8 @@ class VortexJobs:
             value = validate_input(value, kind)
         except ValueError as error:
             raise self.Error(str(error)) from None
-        engine = engine_for(value)
+        binding = self.profiles.binding(uid, post[0]) if post else None
+        engine = 'profile:' + binding if binding else engine_for(value)
         capability = self.capability()
         if not capability['ready']:
             raise self.Error('Vortex is not ready on FUPCJ Server. Update the processor and enable Firebase sign-in.', 503)
@@ -223,7 +234,7 @@ class VortexJobs:
                 except (ValueError, TypeError):
                     pass
         installed = capability['engines']
-        if not service_ready and not any(
+        if not binding and not service_ready and not any(
                 installed.get(a.name) or
                 (a.name.startswith('yt-dlp-twitter-') and installed.get('yt-dlp'))
                 for a in compatible):
@@ -637,6 +648,9 @@ class VortexJobs:
         specification['processingProfile'] = 'vision' if row.get('purpose') == 'vision' else ''
         specification['services'] = self.app.config.get('VORTEX_SERVICES') or {}
         specification.update(json.loads(row.get('options_json') or '{}'))
+        private = (row.get('engine') or '').startswith('profile:')
+        if private:
+            specification.update(profileMedia=True, services={}, packagesPath=None)
         request_path = directory / 'request.json'
         request_path.write_text(json.dumps(specification), encoding='utf-8')
         events_path = directory / 'events.jsonl'
@@ -647,7 +661,7 @@ class VortexJobs:
         # These optional, administrator-configured credentials belong solely to
         # Vortex's Spotify metadata integration; unrelated service secrets stay out.
         for key in ('VORTEX_SPOTIFY_CLIENT_ID', 'VORTEX_SPOTIFY_CLIENT_SECRET'):
-            if os.environ.get(key):
+            if not private and os.environ.get(key):
                 env[key] = os.environ[key]
         env['PYTHONUNBUFFERED'] = '1'
         # Isolate cache/config paths: engines cannot read installation-owner cookies.
@@ -655,11 +669,19 @@ class VortexJobs:
         env['APPDATA'] = env['LOCALAPPDATA'] = str(directory / 'cache')
         flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
         try:
+            if private:
+                self._event(job_id, {'phase': 'Checking your saved browser…'})
+                url = self.profiles.resolve(row)
             with events_path.open('wb') as output:
                 process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('vortex_worker.py')), '--request', str(request_path)],
-                                           stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                                           stdin=subprocess.PIPE if private else subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
                                            cwd=directory, env=env, **flags)
                 guard = WindowsJob(process)
+                if private:
+                    # Single-use address, never in job JSON, arguments or logs.
+                    with process.stdin:
+                        process.stdin.write(url.encode('ascii') + b'\n')
+                    del url
                 with events_path.open('r', encoding='utf-8', errors='replace') as events:
                     last_size_check = 0
                     last_sweep = time.monotonic()
@@ -725,6 +747,9 @@ class VortexJobs:
                             else:
                                 path.unlink(missing_ok=True)
                     return
+        except ProfileError as exc:
+            interrupted = self.stop.is_set()
+            failed = str(exc)
         except Exception:
             failed = 'Vortex could not retrieve this media. It may be unavailable or require sign-in.'
         finally:

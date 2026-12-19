@@ -261,6 +261,10 @@ def authorize():
         return
     if request.method == 'GET' and request.path == '/api/status':
         return
+    if request.method == 'POST' and request.endpoint == 'vortex_profile_agent':
+        # This closed loopback protocol validates its own pairing or agent
+        # secret. It cannot authorize a normal API route or issue job tickets.
+        return
     if request.method == 'POST' and request.path == '/api/church-admin/bridge':
         church_admin.check_bridge()
         return
@@ -837,6 +841,7 @@ vortex = VortexJobs(app, connect_db, APIError)
 trials = Trials(app, connect_db, APIError, sessions, transcriptions, uploaded_media, YOUTUBE_WORKER_LOCK, documents=documents)
 account_admin = AccountAdministration(app, connect_db, sessions, vortex, transcriptions, uploaded_media, documents)
 membership = Membership(app, connect_db, APIError, account_admin)
+app.config['PROFILE_BLOCKED'] = account_admin.blocked
 ios = ios_companion.IOSCompanion(app, connect_db, APIError, vortex, account_admin)
 app.config['IOS_COMPANION'] = ios
 ios_live = IOSLiveActivities(app, connect_db, APIError, vortex, account_admin, protect_secret, unprotect_secret)

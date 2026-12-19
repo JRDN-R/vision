@@ -1,3 +1,45 @@
+// Keep even malformed and incomplete playback links out of the public queue.
+// A deliberately supplied VideoDropper wrapper has its own server adapter.
+function vortexIsMediaInput(value) {
+  const raw = String(value || '').trim();
+  const cdn = /fbcdn\.net|cdninstagram\.com/i;
+  try {
+    const url = new URL(raw);
+    if (url.hostname === 'dl.videodropper.app' && url.protocol === 'https:' &&
+        !url.username && !url.password && !url.port && url.pathname === '/' && !url.hash &&
+        url.searchParams.size === 1 && url.searchParams.has('url')) {
+      const file = vortexMediaURL(url.searchParams.get('url'));
+      if (file && /^https:\/\/scontent(?:-[\w.-]+)?\.cdninstagram\.com\/[^?#]*\.mp4(?:\?|$)/i.test(file)) return false;
+    }
+    if (cdn.test(url.hostname)) return true;
+  } catch { /* Also check incomplete, copied or embedded URLs. */ }
+  return cdn.test(raw.replace(/%([0-9a-f]{2})/ig, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
+}
+
+// Preserve the original signature byte for byte. Never turn a range or stream
+// into a putative file by rewriting query fields.
+function vortexMediaURL(value) {
+  if (typeof value !== 'string' || value.length > 8192 ||
+      !/^https:\/\/(?:[a-z0-9-]+\.)+(?:fbcdn\.net|cdninstagram\.com)(?::443)?\//i.test(value) ||
+      /[#\s\\\u0000-\u001f\u007f]|%(?![a-f\d]{2})/i.test(value)) return '';
+  let url, path;
+  try { url = new URL(value); path = decodeURIComponent(url.pathname); } catch { return ''; }
+  if (!/\/[^/]+\.(?:mp4|mov|m4v)$/i.test(path) ||
+      /(?:^|[/_.-])(?:dash|hls|manifest|init|(?:seg(?:ment)?|chunk|frag(?:ment)?)\d*)(?:[/_.-]|$)/i.test(path)) return '';
+  for (const [key, val] of url.searchParams) {
+    if (/^(?:byte(?:start|end|range)|(?:start|end)byte|range|bytes|seg(?:ment)?|chunk|frag(?:ment)?|dash|hls|manifest)$/i.test(key.replace(/[_-]/g,''))) return '';
+    if (/^(?:tag|format|type|mime|quality)$/i.test(key) && /dash|hls|audio|video[_-]?only/i.test(val)) return '';
+    if (key === 'efg') {
+      // Meta may mark a DASH track only inside the encoded rendition label.
+      try {
+        const info = JSON.parse(atob(val.replace(/-/g,'+').replace(/_/g,'/')));
+        if (/dash|hls|audio|video[_-]?only/i.test(info?.vencode_tag)) return '';
+      } catch { /* The field can also be opaque. */ }
+    }
+  }
+  return value;
+}
+
 // Shared by the portable board and Vortex. Only known post routes can launch
 // the viewer. Never use an extractor's error text or redirect as a link.
 function vortexPost(input) {

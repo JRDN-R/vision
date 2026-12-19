@@ -2,6 +2,7 @@
 let vortexLookup=null,vortexChoice=null,vortexDestination=null,vortexApplying=false;
 function normalizeVortexURL(value){
  const raw=String(value||'').trim();let url;
+ if(vortexIsMediaInput(raw))throw new Error('Save the complete video in Vortex first, then add the saved file to your board. Direct playback links stay on this device.');
  try{url=new URL(/^https?:\/\//i.test(raw)?raw:'https://'+raw);}catch{throw new Error('Paste a video or audio link.');}
  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||raw.length>2000||!url.hostname.includes('.'))throw new Error('Paste a public video or audio link.');
  return url.href;

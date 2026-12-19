@@ -1,0 +1,94 @@
+"""Offline profile worker tests. Only the transfer is mocked for the MP4 test."""
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import vortex_worker as worker
+
+POST = 'https://www.facebook.com/share/v/abc123/'
+CDN = 'https://video.xx.fbcdn.net/v/test.mp4?oh=private%2Fexample&oe=FFFFFFFF&tag=sd'
+
+
+class ProfileWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.request = dict(profileMedia=True, input=POST, directory=str(self.root), kind='download',
+                            quality='balanced', maxBytes=1_000_000, ffmpeg=shutil.which('ffmpeg'))
+        self.events = self.enterContext(patch.object(worker, 'EVENT_STREAM', io.StringIO()))
+        self.session = self.enterContext(patch('requests.Session')).return_value.__enter__.return_value
+        self.response = self.session.get.return_value.__enter__.return_value
+
+    def invoke(self, line=CDN + '\n'):
+        spec = self.root / 'request.json'
+        spec.write_text(json.dumps(self.request), encoding='utf-8')
+        with patch.object(sys, 'argv', ['worker', '--request', str(spec)]), \
+                patch.object(sys, 'stdin', io.StringIO(line)), patch('vortex_network.install_network_guard'), \
+                patch('logging.disable'), patch('vortex_race.race') as race:
+            status = worker.main()
+        race.assert_not_called()
+        self.assertNotIn('private', self.events.getvalue())
+        self.assertNotIn('fbcdn', self.events.getvalue())
+        return status
+
+    def test_reject_bad_input_before_network(self):
+        for bad in [CDN, CDN + 'a' * 8193 + '\n', CDN + '&bytestart=0\n', 'http://127.0.0.1/a.mp4\n']:
+            self.assertEqual(self.invoke(bad), 1)
+        self.request['input'] = 'https://www.facebook.com/login/'
+        self.assertEqual(self.invoke(), 1)
+        self.session.get.assert_not_called()
+
+    def test_header_rejections_and_upstream_errors_stay_private(self):
+        for status, headers in [
+            (206, {'Content-Range': 'bytes 10-29/30'}), (206, {}), (200, {'Content-Range': 'bytes 0-19/80'}),
+            (302, {'Location': 'https://example.org/'}), (200, {'Content-Type': 'text/html'}),
+            (200, {'Content-Length': '3000000'}), (200, {'Content-Encoding': 'gzip'})
+        ]:
+            self.response.status_code = status
+            self.response.headers = {'Content-Length': '20', 'Content-Type': 'video/mp4', **headers}
+            self.assertEqual(self.invoke(), 1)
+        self.response.iter_content.assert_not_called()
+        self.response.headers = {'Content-Type': 'video/mp4', 'Content-Length': '20'}
+        self.response.iter_content.return_value = [b'bad bytes'.ljust(20)]
+        self.assertEqual(self.invoke(), 1)
+        self.session.get.side_effect = RuntimeError('failure fetching ' + CDN)
+        self.assertEqual(self.invoke(), 1)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_full_range_inspect_then_download_retains_only_post(self):
+        fixture = self.root / 'fixture.mp4'
+        subprocess.run([self.request['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=size=96x64:rate=12', '-f', 'lavfi', '-i', 'sine=frequency=440',
+                        '-t', '0.5', '-c:v', 'libx264', '-c:a', 'aac', str(fixture)],
+                       check=True, timeout=60)
+        data = fixture.read_bytes()
+        self.response.iter_content.return_value = [data[:30], data[30:]]
+        for kind, status in [('inspect', 206), ('download', 200)]:
+            self.response.status_code = status
+            self.response.headers = {'Content-Length': str(len(data)), 'Content-Type': 'video/mp4'}
+            if status == 206:
+                self.response.headers['Content-Range'] = f'bytes 0-{len(data)-1}/{len(data)}'
+            self.request['kind'] = kind
+            self.assertEqual(self.invoke(), 0)
+            self.assertFalse(self.session.trust_env)
+            self.session.get.assert_called_with(CDN, allow_redirects=False, stream=True, timeout=(10, 25),
+                                                headers={'Accept-Encoding': 'identity'})
+            event = json.loads(self.events.getvalue().splitlines()[-1])
+            self.assertTrue(event['complete'])
+            self.assertEqual(event['media']['url'], POST)
+            self.assertEqual(event['media']['vcodec'], 'h264')
+            self.assertEqual(event['media']['acodec'], 'aac')
+            if kind == 'inspect':
+                self.assertNotIn('filename', event)
+                self.assertFalse((self.root / 'export.mp4').exists())
+            else:
+                self.assertTrue((self.root / event['filename']).is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()
