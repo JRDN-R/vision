@@ -211,8 +211,11 @@ def verify_real_sdk_return(browser, html=None):
     api.returning = True
     page.locator('#navigation').get_by_role('link', name='Vision', exact=True).click()
     page.wait_for_url(mod.URL.replace('vortex/', '?view=vision'))
-    page.locator('#accountGate').wait_for(state='attached')
-    page.locator('#accountGate').wait_for(state='hidden', timeout=10000)
+    # A hidden selector also matches an absent element while the portable
+    # shell loads. Require the mounted gate to finish restoring identity.
+    restored_gate = '#accountGate[hidden][aria-busy="false"]'
+    page.locator(restored_gate).wait_for(state='attached', timeout=10000)
+    assert page.locator('#accountGate').is_hidden()
     assert page.evaluate("VisionFirebaseSDK.auth.getAuth(VisionFirebaseSDK.app.getApps()[0]).currentUser.uid") == 'alice'
     assert page.evaluate("VisionFirebaseSDK.auth.getAuth(VisionFirebaseSDK.app.getApps()[0]).currentUser.email") == 'alice@example.test'
     assert not api.helper_requests, 'Saved-session restoration unnecessarily loaded the Google popup helper'
@@ -222,7 +225,8 @@ def verify_real_sdk_return(browser, html=None):
     reopened = context.new_page()
     reopened.on('pageerror', lambda error: errors.append(str(error)))
     reopened.goto(mod.URL.replace('vortex/', '?view=venture'))
-    reopened.locator('#accountGate').wait_for(state='hidden', timeout=10000)
+    reopened.locator(restored_gate).wait_for(state='attached', timeout=10000)
+    assert reopened.locator('#accountGate').is_hidden()
     assert reopened.evaluate("VisionFirebaseSDK.auth.getAuth(VisionFirebaseSDK.app.getApps()[0]).currentUser.uid") == 'alice'
     assert not api.helper_requests, 'Reopening the Home Screen route loaded a Google popup helper'
     assert not errors, errors
