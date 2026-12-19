@@ -141,14 +141,18 @@ viewer open through the save. Only save videos you have permission to copy.
 
 ### Safari on iPhone
 
-Install this update and sign in to Vision once. Both of these routes use the
-existing Vortex Share extension. No additional Safari extension is needed.
+Private downloads require the installed Vision app, signed in once. Adding the
+website to your Home Screen does not install the private viewer or Share
+extension. Opening the Facebook or Instagram app cannot return a video to
+the Vortex website.
 
 1. **Starting on [Vortex](https://jrdn-r.github.io/vision/vortex/)**, paste a
-   Facebook post or Instagram reel. Choose **Open on Facebook** or **Open on
-   Instagram**. If iOS launches the provider's app, hold the link and choose
-   **Open in New Tab**. You can instead select **Continue in Vision for iPhone**
-   to prefill the post in Downloads and open the private viewer.
+   Facebook post or Instagram reel. Tap the arrow to check a public link
+   in Vortex. If sign-in is required, choose **Open in Vision for iPhone**.
+   To skip the public lookup, tap **Private post? View options** after
+   pasting. In the installed app, tap **Open Facebook privately** or
+   **Open Instagram privately**. A private save finishes in Files and does
+   not create a download on the website.
 2. **Starting on a post in Safari**, sign in if needed, play the intended video
    and tap Safari's toolbar **Share → Vortex**. If Vortex is missing, use
    **More → Edit** in the row of apps. Choose **Save to Files** when offered
@@ -157,8 +161,8 @@ existing Vortex Share extension. No additional Safari extension is needed.
 Safari shares the active player's direct media address with the extension for
 this one transfer. It does not share your login or cookies. Some links expire
 or only work inside the signed-in browser. In that case, use the private viewer
-in Vision and sign in there. Choosing **Try public lookup** explicitly sends the
-clean post link to FUPCJ Server. The private route never retries publicly.
+in Vision and sign in there. The search arrow sends the clean post link to
+FUPCJ Server. The private route never retries publicly.
 
 On desktop and in the native workspace search box, Vortex tries the public
 lookup first. When a post requires sign-in or cannot be retrieved, open the

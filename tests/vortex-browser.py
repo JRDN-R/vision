@@ -591,27 +591,35 @@ def verify_safari_chooser(browser):
     post = 'https://www.facebook.com/share/v/abc123/'
     source.fill(post + '?fbclid=tracking')
     source.dispatch_event('paste')
+    page.locator('#postHint').wait_for(state='visible')
+    assert dialog.is_hidden() and not api.jobs['alice'], 'Paste interrupted entry or sent a private URL'
+    page.locator('#privateOptions').click()
     dialog.wait_for(state='visible')
-    assert page.locator('#openPost').get_attribute('href') == post
-    assert page.locator('#openPost').get_attribute('rel') == 'noopener noreferrer'
-    assert 'Share' in page.locator('#postDescription').inner_text()
+    assert page.locator('#openPost').is_hidden()
+    assert page.locator('#openPost').get_attribute('href') is None
+    assert 'installed Vision' in page.locator('#postDescription').inner_text()
     assert page.locator('#postInPhone').get_attribute('href') == 'visionapp://downloads?' + urlencode({'post':post})
-    assert page.locator('#postPublic').is_visible()
     assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth+1')
-    assert not api.jobs['alice'], 'Paste scheduled a public request'
-    dialog.locator('.close-dialog').click()
+    assert not api.jobs['alice'], 'Private choice scheduled a public request'
+    page.locator('#postDismiss').click()
+    page.locator('#sourceSubmit').click()
+    submitted(page)
+    assert dialog.is_hidden()
+    assert len(api.jobs['alice']) == 1 and api.jobs['alice'][0]['input'] == post
+    api.jobs['alice'][0].update(status='error', error='The media website requires sign-in for this request.')
+    refresh(page)
+    dialog.wait_for(state='visible')
+    assert dialog.locator('a[href^="http"]').count() == 0
+    assert len(context.pages) == 1 and page.url == URL
+    page.locator('#postDismiss').click()
     reel = 'https://www.instagram.com/reel/ABC123/'
     source.fill(reel + '?igsh=tracking')
     source.press('Enter')
-    dialog.wait_for(state='visible')
-    assert page.locator('#openPost').get_attribute('href') == reel
-    assert not api.jobs['alice'], 'Form submitted without choosing public lookup'
-    page.locator('#postPublic').click()
-    dialog.wait_for(state='hidden')
     submitted(page)
-    assert len(api.jobs['alice']) == 1
-    assert api.jobs['alice'][0]['input'] == reel
+    assert dialog.is_hidden()
+    assert len(api.jobs['alice']) == 2 and api.jobs['alice'][0]['input'] == reel
     assert not errors and not api.unexpected, (errors, api.unexpected)
+    print('iPhone browser: no redirect, explicit public lookup, sign-in recovery, private app link passed', flush=True)
     context.close()
     print('iPhone browser: private post chooser, direct app link and explicit public lookup passed', flush=True)
 
