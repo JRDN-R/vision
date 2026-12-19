@@ -130,6 +130,37 @@ Files are retained locally until removed from Downloads. Removing a local copy
 does not erase an already-saved Photos asset or the independent server history.
 FUPCJ's existing Vortex retention policy still applies to server copies.
 
+## Private Facebook videos and Instagram reels
+
+In **iPhone downloads**, paste a post link and tap **Open Facebook privately** or
+**Open Instagram privately**. This path opens the post directly on the phone
+without submitting the URL to FUPCJ Server. Sign in on the provider's page and
+play the intended video. When the viewer offers **Download**, check its duration
+and dimensions, tap the button and choose a destination in Files. Keep the
+viewer open through the save. Only save videos you have permission to copy.
+
+The regular Vortex search box still tries a public server lookup first. When a
+post requires sign-in or cannot be retrieved, open the post from the prompt or
+the failed download's actions. The Vision board also lets you select a saved
+video and then tap **Apply** to import it through the usual upload pipeline.
+The website alone can open a post in another tab, where the provider controls
+the available download options.
+
+This requires the updated iPhone app. Build and install the iOS update and
+publish the matching web sources for the prompts. Existing working Vortex
+installations require no Windows update or Meta developer application for this
+feature. A separate, nonpersistent WebKit window handles login and transfer.
+It does not share Browser Plus or Safari sessions. Closing the window discards
+the session. The native download does not put the playback URL or file in the
+server queue, project, or download history.
+
+The viewer checks a single visible player for a complete MP4, MOV or M4V
+on a Meta media host. The file must be under 32 hours and at most 2 GiB.
+It uses the source quality without conversion. Sites may decline embedded
+sign-in, expire a link, or provide only an encrypted, segmented, blob, or
+download-disabled stream. Those players cannot be saved this way. If login
+returns to the feed, use the reload icon to reopen the original post.
+
 ## What works in the background
 
 The share extension starts a real background `URLSession` download before it

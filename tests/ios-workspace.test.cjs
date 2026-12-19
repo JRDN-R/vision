@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+// Run the exact iPhone viewer probe in the existing native bridge CI suite.
+require('./vortex-playback.test.cjs');
+
 const source = fs.readFileSync('ios/App/WorkspaceScripts.swift', 'utf8');
 const script = name => {
   const match = source.match(new RegExp('static let '+name+' = #"""([\\s\\S]*?)"""#'));
@@ -79,6 +82,9 @@ test('native API installation is immutable and repeatable',()=>{
   vm.runInContext(script('bridge'),f.context);
   assert.equal(f.context.VisionNative,first);
   assert.equal(Object.isFrozen(first),true);
+  first.openVortexPost('https://www.instagram.com/reel/abc/');
+  assert.equal(f.messages.at(-1).type,'vortexPost');
+  assert.equal(f.messages.at(-1).url,'https://www.instagram.com/reel/abc/');
   first.adoptVortexJob('a'.repeat(24));
   assert.equal(f.messages.at(-1).jobID,'a'.repeat(24));
 });

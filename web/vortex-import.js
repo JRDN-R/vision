@@ -9,6 +9,38 @@ function normalizeVortexURL(value){
 const vortexDialog=document.createElement('dialog');vortexDialog.id='vortexImportDialog';vortexDialog.setAttribute('aria-labelledby','vortexImportTitle');
 vortexDialog.innerHTML='<div class="row spread"><h2 id="vortexImportTitle">Vortex</h2><button id="closeVortexImport" class="dialog-close" type="button" aria-label="Close Vortex import">×</button></div><p class="intro">Bring a video or audio link straight onto your board.</p><label for="vortexImportURL">Video or audio URL</label><div class="vortex-import-orbit"><form id="vortexImportFindForm"><input id="vortexImportURL" type="url" inputmode="url" placeholder="Paste a media link…" autocomplete="off" maxlength="2000"><button id="vortexImportFind" type="submit">Find</button></form></div><p id="vortexImportStatus" class="mini-note" role="status" aria-live="polite">Video when available. Audio for music and audio-only links.</p><div id="vortexImportSelection" hidden><strong id="vortexImportName"></strong><span id="vortexImportType"></span></div><details id="vortexImportControls"><summary>Controls</summary><label class="youtube-target"><input id="vortexImportNewModule" type="checkbox"> Add as a new module</label><div id="vortexImportProviderAnchor"></div></details><div class="dialog-actions"><button id="vortexImportApply" class="primary" type="button" disabled>Apply</button></div>';
 document.body.appendChild(vortexDialog);
+const vortexRecovery=document.createElement('div');vortexRecovery.id='vortexImportRecovery';$('vortexImportStatus').after(vortexRecovery);
+function resetVortexChoice(){
+ vortexChoice=null;vortexRecovery.replaceChildren();$('vortexImportSelection').hidden=true;
+ $('vortexImportName').textContent='';$('vortexImportType').textContent='';
+}
+function offerVortexOriginal(post,destination){
+ const native=typeof window.VisionNative?.openVortexPost==='function';
+ $('vortexImportStatus').textContent='Open the post and sign in on '+post.provider+' if asked. '+(native
+  ?'Use the iPhone viewer’s save option if available, then choose the saved video to import it.'
+  :'Signing in won’t give the Vortex server access to private posts. Use Download if offered, or ask for the original video.');
+ const link=document.createElement('a');link.href=post.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open on '+post.provider+' ↗';
+ const current=()=>link.isConnected&&vortexDialog.open&&vortexDestination===destination&&vortexDestinationCurrent(destination);
+ link.onclick=event=>{
+  if(!current()){event.preventDefault();return;}
+  vortexOpenPost(post,event,message=>{if(current()&&!vortexChoice)$('vortexImportStatus').textContent=message;});
+ };
+ const choose=document.createElement('button');choose.type='button';choose.className='ghost';choose.textContent='Choose saved video';
+ const picker=document.createElement('input');picker.type='file';picker.accept='video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi';picker.hidden=true;
+ choose.onclick=()=>picker.click();
+ picker.onchange=()=>{
+  // A native picker can outlive this lookup, the project or the account.
+  if(!current())return;
+  const file=picker.files[0];if(!file)return;
+  if(!file.size||!videoFile(file)){
+   vortexChoice=null;$('vortexImportSelection').hidden=true;$('vortexImportStatus').textContent='Choose a video file that contains data.';syncVortexImport();return;
+  }
+  vortexChoice={file};$('vortexImportName').textContent=file.name;$('vortexImportType').textContent='Video from this device';
+  $('vortexImportSelection').hidden=false;$('vortexImportStatus').textContent='Apply imports this file into Vision for processing. Only use videos you have permission to share.';
+  syncVortexImport();
+ };
+ vortexRecovery.replaceChildren(link,choose,picker);
+}
 const vortexProvider=providerChoice(transcriptionProvider(),setTranscriptionProvider,'New transcriptions');vortexProvider.id='vortexImportProvider';$('vortexImportProviderAnchor').after(vortexProvider);vortexProvider.after(soundEventsChoice('vortexImportProviderSounds'));
 const vortexBoardButton=document.createElement('button');vortexBoardButton.type='button';vortexBoardButton.id='boardAddVortex';vortexBoardButton.innerHTML='<strong>Vortex</strong><span>Import a video or audio link</span>';$('boardAddAudio').after(vortexBoardButton);
 const vortexFilesButton=document.createElement('button');vortexFilesButton.type='button';vortexFilesButton.id='addAttachmentsVortex';vortexFilesButton.className='ghost';vortexFilesButton.textContent='+ Vortex';$('youtubeButton').after(vortexFilesButton);
@@ -20,11 +52,11 @@ function syncVortexImport(){
  $('vortexImportURL').disabled=vortexApplying;
  vortexDialog.setAttribute('aria-busy',String(!!vortexLookup||vortexApplying));
 }
-function cancelVortexLookup(){vortexLookup?.controller.abort();vortexLookup=null;syncVortexImport();}
-function cancelVortexImportDialog(){cancelVortexLookup();vortexChoice=null;vortexDestination=null;$('vortexImportURL').value='';$('vortexImportSelection').hidden=true;vortexDialog.close();}
+function cancelVortexLookup(){vortexLookup?.controller.abort();vortexLookup=null;resetVortexChoice();syncVortexImport();}
+function cancelVortexImportDialog(){cancelVortexLookup();vortexDestination=null;$('vortexImportURL').value='';vortexDialog.close();}
 function openVortexImport(newModule=false){
  if(!accountSignedIn()||cloudAuth?.kind!=='firebase-google'){openAccountDialog('Sign in to use Vortex.');return;}
- cancelVortexLookup();vortexChoice=null;
+ cancelVortexLookup();
  vortexDestination={context:boardAsyncContext(),targetId:newModule?null:selected};
  $('vortexImportNewModule').checked=newModule||!nodeById(selected);$('vortexImportNewModule').disabled=newModule||!nodeById(selected);
  $('vortexImportSelection').hidden=true;$('vortexImportControls').open=false;
@@ -36,7 +68,7 @@ async function findVortexMedia(){
  if(vortexLookup||vortexApplying)return;const destination=vortexDestination;let url;
  try{url=normalizeVortexURL($('vortexImportURL').value);}catch(error){$('vortexImportStatus').textContent=error.message;return;}
  if(!vortexDestinationCurrent(destination))return;
- const run={controller:new AbortController(),destination};vortexLookup=run;vortexChoice=null;$('vortexImportSelection').hidden=true;
+ const run={controller:new AbortController(),destination};vortexLookup=run;resetVortexChoice();
  const current=()=>vortexLookup===run&&vortexDestinationCurrent(destination)&&vortexDialog.open;
  syncVortexImport();$('vortexImportStatus').textContent='Finding media…';let remoteId;
  try{
@@ -46,6 +78,9 @@ async function findVortexMedia(){
   const deadline=Date.now()+190000;
   while(current()){
    const job=await youtubeAPI('vortex/jobs/'+encodeURIComponent(remoteId),{signal:run.controller.signal});if(!current())return;
+   if(job.status==='error'){
+    const post=vortexRestrictedPost(url,job.error||'');if(post){offerVortexOriginal(post,destination);return;}
+   }
    if(['error','cancelled','expired'].includes(job.status))throw new Error(job.error||'This media could not be found. Try another link.');
    if(job.status==='complete'){
     const media=job.media;if(!media||(!['video','audio','unknown'].includes(media.mediaType)||Number(media.itemCount||1)>1))throw new Error('Paste a single video or audio link.');
@@ -68,6 +103,15 @@ async function applyVortexMedia(){
  const destination=vortexDestination,choice={...vortexChoice},newModule=$('vortexImportNewModule').checked;
  const provider=transcriptionProvider(),includeSoundEvents=soundEventsSelected(provider);
  if(!vortexDestinationCurrent(destination))return;
+ if(choice.file){
+  if(boardImportRunning){$('vortexImportStatus').textContent='Finish the current import first.';return;}
+  if(!newModule&&!nodeById(destination.targetId)){$('vortexImportStatus').textContent='The selected module was removed. Open Vortex again.';return;}
+  // Use Vision’s normal video import paths. Never resubmit the restricted URL.
+  vortexChoice=null;vortexDialog.close();
+  if(newModule)await importBoardFiles([choice.file],undefined,{provider,includeSoundEvents});
+  else await attachFiles(destination.targetId,[choice.file]);
+  return;
+ }
  let staged=false;vortexApplying=true;syncVortexImport();
  try{
   const meta=await ensureRemoteProject();if(!vortexDestinationCurrent(destination))return;
@@ -125,6 +169,6 @@ async function applyVortexImportResult(n,source,job,result,check){
  const warning=soundJob.soundResult?.warnings?.join(' ');recordActivity(title,warning||'Vortex import complete');toast(warning||'Vortex import complete.',!!warning);
 }
 vortexBoardButton.onclick=()=>{boardAddDialog.close();openVortexImport(true);};vortexFilesButton.onclick=()=>openVortexImport(false);
-$('closeVortexImport').onclick=()=>vortexDialog.close();vortexDialog.addEventListener('close',cancelVortexLookup);
-$('vortexImportURL').addEventListener('input',()=>{cancelVortexLookup();vortexChoice=null;$('vortexImportSelection').hidden=true;syncVortexImport();});
+$('closeVortexImport').onclick=()=>vortexDialog.close();vortexDialog.addEventListener('close',()=>{if(!vortexDialog.open)cancelVortexLookup();});
+$('vortexImportURL').addEventListener('input',()=>{cancelVortexLookup();$('vortexImportStatus').textContent='Video when available. Audio for music and audio-only links.';});
 $('vortexImportFindForm').onsubmit=event=>{event.preventDefault();void findVortexMedia();};$('vortexImportApply').onclick=()=>void applyVortexMedia();

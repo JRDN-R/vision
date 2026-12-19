@@ -89,6 +89,9 @@ struct VisionRootView: View {
             if scenePhase == .active { Task { await WorkspaceCache.shared.checkForUpdates() } }
         }
         .sheet(isPresented: Binding(get: { web.showingSettings }, set: { web.showingSettings = $0 })) { settingsView }
+        .sheet(item: Binding(get: { web.privatePost }, set: { web.privatePost = $0 })) { post in
+            MetaViewer(post: post)
+        }
         .sheet(item: $export, onDismiss: { Task { @MainActor in offerAudioExport() } }) { item in
             FilesExporter(url: item.url) { saved in
                 if saved, let record = item.record { Task { await downloads.markExported(record) } }
@@ -178,6 +181,14 @@ struct VisionRootView: View {
                             }.buttonStyle(.borderedProminent).disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                    if let uid = NativeSession.currentUID,
+                       let post = MetaPost(urlText.trimmingCharacters(in: .whitespacesAndNewlines), uid: uid) {
+                        Button { web.privatePost = post } label: {
+                            Label("Open \(post.provider) privately", systemImage: "lock.shield")
+                        }
+                        Text("Sign in and play the video on this iPhone without sending this link to FUPCJ Server.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if PHPhotoLibrary.authorizationStatus(for: .addOnly) == .notDetermined {
                         Button { Task { await downloads.requestPhotoAccess() } } label: { Label("Enable automatic video saving to Photos", systemImage: "photo.badge.plus") }.font(.subheadline)
                     }
@@ -209,6 +220,11 @@ struct VisionRootView: View {
             }
             if let error = record.notificationError { Text(error).font(.footnote).foregroundStyle(.orange) }
             if let error = record.lastError { Text(error).font(.footnote).foregroundStyle(.orange) }
+            if record.status == .failed, let post = MetaPost(record.sourceURL, uid: record.uid) {
+                Button { web.privatePost = post } label: {
+                    Label("Open \(post.provider) privately", systemImage: "lock.shield")
+                }.buttonStyle(.bordered)
+            }
             HStack {
                 if record.canExport {
                     Button("Save to Files…") { offer(record) }.buttonStyle(.bordered)
@@ -263,12 +279,12 @@ struct VisionRootView: View {
         catch { downloads.errorMessage = error.localizedDescription }
     }
     private func offerAudioExport() {
-        guard scenePhase == .active, export == nil, !web.showingSettings else { return }
+        guard scenePhase == .active, export == nil, !web.showingSettings, web.privatePost == nil else { return }
         if let item = downloads.records.first(where: { $0.uid == NativeSession.currentUID && $0.status == .ready && $0.mode == .audio && $0.canExport && !offered.contains($0.id) }) { offer(item) }
     }
 }
 
-private struct FilesExporter: UIViewControllerRepresentable {
+struct FilesExporter: UIViewControllerRepresentable {
     let url: URL
     let completion: (Bool) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(completion: completion) }

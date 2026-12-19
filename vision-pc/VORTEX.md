@@ -38,6 +38,15 @@ History download failures remain visible in Vortex, without a Vision notificatio
 not need its engines or Docker services reinstalled. The updater includes
 `vortex_imports.py`; the UI detects older processors and asks for the update.
 
+## Facebook or Instagram sign-in
+
+When a post lookup or download fails because the server cannot access the
+media, Vortex offers to open the original post. The [updated iPhone viewer](../ios/README.md#private-facebook-videos-and-instagram-reels)
+can save a supported video on the device during signed-in playback. Ordinary
+browser tabs can use the site's own download option where available. The
+Vision board can import a saved video after you explicitly select it and
+choose Apply. This feature needs no server credentials, cookies or worker update.
+
 ## Version
 
 Current proposed release: **v1.0.3**. This update builds on v1.0.2

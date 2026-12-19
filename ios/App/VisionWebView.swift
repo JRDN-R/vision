@@ -13,6 +13,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published var bridgeReady = false
     @Published var showingDownloads = false
     @Published var showingSettings = false
+    @Published var privatePost: MetaPost?
     private let google = GoogleSignIn()
     private var authenticating = false
     private var downloadURLs: [ObjectIdentifier: URL] = [:]
@@ -253,6 +254,13 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                 }
                 replyHandler(true, nil)
             } catch { errorMessage = error.localizedDescription; replyHandler(nil, error.localizedDescription) }
+        case "vortexPost":
+            guard privatePost == nil, let uid = NativeSession.currentUID,
+                  let raw = body["url"] as? String, let post = MetaPost(raw, uid: uid) else {
+                replyHandler(nil, "Open a Facebook or Instagram post while signed in to Vision."); return
+            }
+            privatePost = post
+            replyHandler(true, nil)
         case "vortexJob":
             guard let id = body["jobID"] as? String, id.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil else {
                 replyHandler(nil, "Invalid Vortex job."); return

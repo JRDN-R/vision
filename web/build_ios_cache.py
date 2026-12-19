@@ -45,7 +45,7 @@ def build():
     app = app.replace("const response = await fetch('../web/animations/menu-in-out.json');", 'const response = {ok:true, json:async()=>(' + animation + ')};')
     for match in set(re.findall(r"['\"](\.\./[^'\"]+\.(?:png|svg|jpg))['\"]", app)):
         app = app.replace(match, local_asset(match, ROOT / 'vortex'))
-    scripts = [(ROOT / ('web/' + file)).read_text() for file in ['orientation-lock.js', 'vendor/firebase.js', 'vendor/lottie_svg.min.js', 'mobile-menu-swipe.js']]
+    scripts = [(ROOT / ('web/' + file)).read_text() for file in ['orientation-lock.js', 'vendor/firebase.js', 'vendor/lottie_svg.min.js', 'mobile-menu-swipe.js', 'vortex-post.js']]
     if any('</script' in script.lower() for script in scripts + [app]):
         raise ValueError('Unsafe script terminator in offline Vortex')
     page = page.replace('</body>', ''.join('<script>' + script + '</script>' for script in scripts) + '<script type="module">' + app + '</script></body>')

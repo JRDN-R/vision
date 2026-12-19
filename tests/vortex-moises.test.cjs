@@ -43,6 +43,7 @@ function harness({ios=false, configured=false, storage=new Map()}={}) {
   // Auth is supplied by this fixture; load the real side-effect dependency
   // before executing the module body in Node's script-only VM.
   vm.runInContext(fs.readFileSync(path.join(ROOT,'web/mobile-menu-swipe.js'),'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(ROOT,'web/vortex-post.js'),'utf8'), context);
   const source = fs.readFileSync(path.join(ROOT,'web/vortex/app.js'),'utf8').replace(/^import .*;\r?\n/gm, '');
   vm.runInContext(source, context);
   vm.runInContext('triggerBrowserSave = (url, filename) => fixtureSaved.push({url, filename});', Object.assign(context,{fixtureSaved:saved}));
@@ -299,4 +300,47 @@ test('the real auth request retains owner authorization and cancels its fetch wi
   await tick(); assert.equal(calls.length,1);
   assert.equal(calls[0].headers.Authorization,'Bearer fixture-alice'); assert.equal(calls[0].credentials,'omit'); assert.equal(calls[0].cache,'no-store');
   controller.abort(); await assert.rejects(pending,/did not reply in time/); assert.equal(calls[0].signal.aborted,true);
+});
+
+test('a failed post offers the local viewer once, with no automatic authorization or public retry', async () => {
+  const h = harness(), calls = [];
+  h.sandbox.window.VisionNative = {openVortexPost:async url=>calls.push(url)};
+  const url = 'https://www.facebook.com/share/v/abc123/';
+  h.node('sourceInput').value = url;
+  h.sandbox.receipt = {id:'lookup-post', input:url, status:'error', kind:'inspect', error:'The media website requires sign-in.'};
+  h.evaluate("state.jobs=[receipt];rememberInspection(receipt.id,receipt.input);applyInspection()");
+  const dialog = h.node('postDialog');
+  assert.equal(dialog.open, true);
+  assert.equal(h.node('openPost').href, url);
+  assert.match(h.node('postDescription').textContent, /play the video/);
+  assert.deepEqual(calls, []);
+  let prevented = false;
+  h.node('openPost').onclick({preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.deepEqual(calls, [url]);
+  dialog.close();
+  h.evaluate('applyInspection()');
+  assert.equal(dialog.open, false);
+  h.node('postHelp').onclick();
+  assert.equal(dialog.open, true);
+  h.evaluate('clearPostHelp()');
+  assert.equal(dialog.open, false);
+  assert.equal(h.node('postHelp').hidden, true);
+  h.node('sourceInput').value = 'https://www.instagram.com/reel/other/';
+  h.evaluate("state.appliedInspect='';applyInspection()");
+  assert.equal(dialog.open, false);
+  assert.equal(h.calls.length, 0);
+});
+
+test('a failed native download can offer the original post without resubmitting a job', () => {
+  const h = harness();
+  const url = 'https://www.instagram.com/reel/abc/';
+  h.ready(); h.sandbox.fixtureMedia.url = url;
+  h.evaluate("state.nativePostJob={id:'ready-1',input:fixtureMedia.url,key:currentDownloadKey()}; fixtureJob.status='error';fixtureJob.error='Instagram requires a signed-in session';checkAutoSaves()");
+  assert.equal(h.node('postDialog').open, true);
+  assert.equal(h.node('openPost').href, url);
+  h.node('postDialog').close();
+  h.evaluate('checkAutoSaves()');
+  assert.equal(h.node('postDialog').open, false);
+  assert.equal(h.calls.length, 0);
 });

@@ -33,6 +33,44 @@ function expiryLabel(value) { const remaining = seconds(value) - Date.now(); if 
 function sourceLabel(media) { if (media?.source) return String(media.source); try { return new URL(media?.url).hostname.replace(/^www\./, ''); } catch { return ''; } }
 function titleFor(job) { return job.media?.title || job.title || (job.kind === 'inspect' ? 'Finding media' : job.input) || 'Media download'; }
 function notice(message = '', error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
+// A failed public lookup may have a playable file in the user's local
+// browser. Never send the signed-in viewer's video address back to the queue.
+function clearPostHelp() {
+  state.nativePostJob = null;
+  $('postHelp').hidden = true;
+  $('postHelp').onclick = null;
+  if ($('postDialog').open) $('postDialog').close();
+  $('openPost').removeAttribute('href');
+  $('openPost').onclick = null;
+}
+function showPostOptions(post) {
+  const dialog = $('postDialog'), link = $('openPost'), epoch = accountEpoch();
+  const native = typeof window.VisionNative?.openVortexPost === 'function';
+  $('postTitle').textContent = 'Open this ' + post.provider + ' post?';
+  $('postDescription').textContent = native
+    ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
+    : 'Open the post on ' + post.provider + ' and sign in there. Use Download if offered, or ask the person who posted it for the original.';
+  $('postDetails').textContent = native
+    ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
+    : 'A website can’t read another tab’s video. The updated Vision iPhone app can check for a file while you watch.';
+  link.href = post.url;
+  link.textContent = native ? 'Open private viewer' : 'Open on ' + post.provider + ' ↗';
+  link.onclick = event => {
+    if (epoch !== accountEpoch() || !dialog.open || !user()) { event.preventDefault(); return; }
+    vortexOpenPost(post, event, message => {
+      if (epoch === accountEpoch() && dialog.open && link.href === post.url) $('postDetails').textContent = message;
+    });
+  };
+  if (!dialog.open) dialog.showModal();
+}
+function offerPostHelp(input, message, prompt) {
+  const post = vortexRestrictedPost(input, message);
+  if (!post || !user()) return;
+  $('postHelp').hidden = false;
+  $('postHelp').textContent = 'Open ' + post.provider + ' post';
+  $('postHelp').onclick = () => showPostOptions(post);
+  if (prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]')) showPostOptions(post);
+}
 // Web and Windows deployments are independent; never infer the server release
 // from the menu label or keep a previously connected server's version on error.
 function showServerVersion(value, connected = false) {
@@ -53,6 +91,7 @@ function settleAuth(identity) {
   $('application').removeAttribute('aria-busy');
 }
 async function accountChanged(identity) {
+  clearPostHelp();
   state.memberUID='';$('application').inert=true;$('application').hidden=true;$('authRestoring').hidden=false;
   resetMoisesHandoff();
   state.lookupGeneration++; resetSearch(); state.downloadMode = 'video'; state.videoFormat = 'mp4'; state.audioFormat = 'm4a';
@@ -219,6 +258,7 @@ async function submitJob(kind, input, quality = state.quality, options = {}) {
 async function inspect(input = $('sourceInput').value.trim(), {background = false, append = false, searchPage = 0} = {}) {
   if (!input || state.pending || !user()) return;
   const epoch = accountEpoch(), previous = getJob(state.inspectId), quality = state.quality, generation = ++state.lookupGeneration;
+  clearPostHelp();
   state.pending = true; state.appliedInspect = ''; state.inspectId = ''; state.inspectInput = ''; state.quietInspection = background;
   if (!append) resetSearch();
   state.appendSearch = append;
@@ -289,6 +329,10 @@ function applyInspection() {
     state.appliedInspect = receipt;
     const message = job.error || (job.status === 'cancelled' ? 'Media lookup cancelled.' : 'This lookup is no longer available. Search again.');
     if (state.appendSearch) searchFailure(message); else notice(message, job.status === 'error');
+    const input = $('sourceInput').value.trim();
+    if (job.status === 'error' && (input === state.inspectInput || input === job.input || (!input && !state.inspectInput))) {
+      offerPostHelp(state.inspectInput || job.input, message, !!state.inspectInput && !state.quietInspection);
+    }
   }
 }
 function resetSearch() {
@@ -449,6 +493,7 @@ async function flushDownloadQueue() {
     const job = await submitJob('download', intent.input, intent.quality, intent.options);
     if (epoch !== accountEpoch()) return;
     if (window.VisionNative?.isNative && intent.delivery === 'save') {
+      if (!intent.fromRetry && vortexPost(intent.input)) state.nativePostJob = {id:job.id, key:intent.key, input:intent.input};
       await window.VisionNative.adoptVortexJob(job.id);
       if (epoch !== accountEpoch()) return;
       notice('Download accepted. Vision is transferring it in the background. Videos save to Photos when access is enabled; audio asks for a Files destination in Downloads.');
@@ -492,6 +537,12 @@ function validateTicketURL(job, ticket) {
 }
 function checkAutoSaves() {
   if (document.hidden) return; // Browser downloads should not fire from hidden tabs.
+  // Native transfers use the iPhone download manager, outside autoSaveJobs.
+  const watched = state.nativePostJob, sourceJob = watched && getJob(watched.id);
+  if (sourceJob && !ACTIVE.has(sourceJob.status)) {
+    state.nativePostJob = null;
+    if (sourceJob.status === 'error' && watched.key === currentDownloadKey()) offerPostHelp(watched.input, sourceJob.error, true);
+  }
   for (const [id, intent] of state.autoSaveJobs) {
     if (intent.delivering) continue;
     const job = getJob(id);
@@ -526,6 +577,7 @@ function checkAutoSaves() {
       state.autoSaveJobs.delete(id);
       state.downloadError = job.error || (job.status === 'complete' ? 'File was not available to save.' : 'Download ' + job.status + '.');
       notice('Automatic download was not started: ' + state.downloadError, true);
+      if (job.status === 'error' && currentDownloadKey() === intent.key) offerPostHelp(intent.input, job.error, true);
       if (intent.delivery === 'moises' && currentDownloadKey() === intent.key) moisesNotice(state.downloadError, true);
       renderDownloadStatus();
     }
@@ -925,6 +977,10 @@ async function openActions(id) {
   $('reexportMode').value = job.media?.mediaType === 'audio' || job.downloadMode === 'audio' ? 'audio' : 'video';
   $('reexportQuality').value = ['small', 'balanced', 'max'].includes(job.quality) ? job.quality : 'balanced';
   updateReexportOptions(job);
+  const post = job.status === 'error' && vortexRestrictedPost(job.input, job.error);
+  $('postAction').hidden = !post;
+  $('postAction').textContent = post ? 'Open ' + post.provider + ' post' : '';
+  $('postAction').onclick = post ? () => showPostOptions(post) : null;
   $('actionTitle').textContent = titleFor(job); $('actionStatus').textContent = job.error || job.phase || '';
   $('saveFile').hidden = true; $('saveFile').removeAttribute('href'); $('shareFile').hidden = true; $('shareFile').disabled = false; $('shareFile').textContent = 'Prepare to share';
   $('retryJob').hidden = ACTIVE.has(job.status) || job.kind === 'inspect' || !safeURL(job.media?.url || job.input); $('cancelJob').hidden = !ACTIVE.has(job.status); $('cancelJob').textContent = job.kind === 'inspect' ? 'Cancel lookup' : 'Cancel download';
@@ -992,6 +1048,7 @@ document.addEventListener('keydown', event => {
 });
 $('sourceForm').onsubmit = event => { event.preventDefault(); void inspect(); };
 $('sourceInput').addEventListener('paste', () => { setTimeout(() => { const value = $('sourceInput').value.trim(); if (safeURL(value)) void inspect(value); }, 0); });
+$('sourceInput').addEventListener('input', clearPostHelp);
 $('sourceInput').addEventListener('input', () => { if (state.searchQuery && $('sourceInput').value.trim() !== state.searchQuery) { resetSearch(); $('searchResults').hidden = true; } if (state.selected && $('sourceInput').value.trim() !== state.selected.url) { clearTimeout(state.qualityTimer); discardQueuedDownload(); finishQualityRefresh(); state.selected = null; $('selection').hidden = true; renderDownloadStatus(); } });
 $('clearResults').onclick = () => { state.lookupGeneration++; state.pending = false; $('sourceSubmit').disabled = false; resetSearch(); rememberInspection(''); $('searchResults').hidden = true; };
 $('loadMoreResults').onclick = () => void loadMoreResults();
