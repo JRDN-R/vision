@@ -37,7 +37,7 @@
   <script defer src="../web/vendor/firebase.js"></script>
   <script defer src="../web/vendor/lottie_svg.min.js"></script>
   <script defer src="../web/vortex-post.js?rev=post.1"></script>
-  <script type="module" src="../web/vortex/app.js?v=1.0.4&amp;rev=post.1"></script>
+  <script type="module" src="../web/vortex/app.js?v=1.0.4&amp;rev=safari.1"></script>
 </head>
 <body>
   <!-- Restore the shared Vision session before deciding whether sign-in is needed. -->
@@ -126,6 +126,7 @@
     <div class="action-list">
       <a id="openPost" class="primary action-link" target="_blank" rel="noopener noreferrer"></a>
       <a id="postInPhone" class="secondary action-link" rel="noreferrer" hidden>Continue in Vision for iPhone</a>
+      <button id="postPublic" class="secondary" type="button" hidden>Try public lookup</button>
     </div>
   </dialog>
   <dialog id="confirmDialog" class="modal"><h2 id="confirmTitle">Are you sure?</h2><p id="confirmDescription" class="fine-print"></p><div class="confirm-actions"><button id="confirmNo" class="secondary" type="button">No</button><button id="confirmYes" class="primary" type="button">Yes</button></div></dialog>

@@ -3,6 +3,49 @@ import WebKit
 @testable import Vision
 
 final class MetaViewerTests: XCTestCase {
+    func testSafariVideoAndPublicLookupAreMutuallyExclusive() throws {
+        let page = try XCTUnwrap(URL(string: "https://m.facebook.com/watch/?v=46&fbclid=extra"))
+        let file = "https://video.xx.fbcdn.net/v/abcd.mp4?oh=ab%2F12"
+        var info: [String: Any] = ["vortexSafari": 1, "page": page.absoluteString,
+            "state": "ready", "url": file, "width": 720, "height": 1280, "duration": 26.5]
+        let item = try XCTUnwrap(SafariPost(page: page, result: info, uid: "alice"))
+        XCTAssertEqual(item.video?.url.absoluteString, file)
+        XCTAssertNil(item.publicPost)
+        for state in ["ambiguous", "restricted"] {
+            info["state"] = state
+            let invalid = try XCTUnwrap(SafariPost(page: page, result: info, uid: "alice"))
+            XCTAssertNil(invalid.video)
+            XCTAssertNil(invalid.publicPost)
+        }
+        for result in [[:], ["state": "idle"], ["state": "stream"]] {
+            let fallback = try XCTUnwrap(SafariPost(page: page, result: result, uid: "alice"))
+            XCTAssertNil(fallback.video)
+            XCTAssertEqual(fallback.publicPost?.absoluteString, "https://m.facebook.com/watch/?v=46")
+        }
+    }
+
+    func testSafariNeverQueuesPrivateLinksOrTrustsMalformedSnapshots() throws {
+        let page = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/abc/"))
+        let file = try XCTUnwrap(URL(string: "https://scontent.cdninstagram.com/v/abc.mp4?sig=secret"))
+        let valid: [String: Any] = ["vortexSafari": 1, "page": page.absoluteString,
+            "state": "ready", "url": file.absoluteString, "width": 720, "height": 1280, "duration": 26.5]
+        XCTAssertTrue(SafariPost.handles(page))
+        XCTAssertTrue(SafariPost.handles(file))
+        XCTAssertFalse(SafariPost.handles(URL(string: "https://notinstagram.com/reel/abc/")!))
+        XCTAssertNil(SafariPost(page: file, result: valid, uid: "alice"))
+        XCTAssertNil(SafariPost(page: page, result: valid, uid: ""))
+        XCTAssertEqual(SafariPost(page: page, result: valid, uid: "alice")?.provider, "Instagram")
+        let bad: [String: Any] = ["vortexSafari": 2, "page": "https://example.org", "width": 0,
+            "duration": Double.infinity, "url": "https://scontent.cdninstagram.com/v/abc.mp4?bytestart=0"]
+        for (key, value) in bad {
+            var fake = valid
+            fake[key] = value
+            let invalid = try XCTUnwrap(SafariPost(page: page, result: fake, uid: "alice"))
+            XCTAssertNil(invalid.video)
+            XCTAssertNil(invalid.publicPost)
+        }
+    }
+
     func testOnlyPostLinksLaunchTheViewer() throws {
         for value in ["https://www.facebook.com/share/v/abc123/", "https://www.facebook.com/share/r/abc123/",
                       "https://m.facebook.com/user/videos/123/", "https://fb.watch/abc-123/",
