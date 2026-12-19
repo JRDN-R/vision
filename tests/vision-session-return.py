@@ -22,8 +22,12 @@ class DelayedVision(mod.Fixture):
         if '/Vision.html' in route.request.url:
             sdk = mod.FIREBASE.replace('authStateReady:async()=>{}', '''authStateReady:()=>
                 window.__restoreReleased?Promise.resolve():new Promise(resolve=>{
+                    // Firebase hasn't restored currentUser yet. Exposing it here
+                    // puts the gate in membership verification during a timeout.
+                    const restored=auth.currentUser;
+                    auth.currentUser=null;
                     document.documentElement.dataset.fixtureAuthWaiting='true';
-                    window.__completeVisionRestore=()=>{window.__restoreReleased=true;resolve();};
+                    window.__completeVisionRestore=()=>{auth.currentUser=restored;window.__restoreReleased=true;resolve();};
                 })''').replace('signInWithCredential:login', '''signInWithCredential:async(auth,credential)=>{
                     window.__credentialExchangeCount=(window.__credentialExchangeCount||0)+1;return login();
                 }''')
@@ -41,6 +45,10 @@ def enter_from_vortex(browser, api, *, view='vision', width=390, script=''):
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(mod.URL)
     page.locator('#menuButton').click()
+    # Vortex verifies its own membership before enabling the menu. Start a
+    # fresh trace before the click so even the earliest return requests count.
+    assert api.vision_calls and set(api.vision_calls) == {'/api/account/membership'}, api.vision_calls
+    api.vision_calls.clear()
     page.locator('#navigation').get_by_role('link', name=view.title(), exact=True).click()
     page.wait_for_url(mod.URL.replace('vortex/', '?view='+view))
     return context, page, errors
