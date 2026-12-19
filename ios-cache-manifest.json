@@ -3,13 +3,13 @@
   "assets": [
     {
       "path": "Vision.html",
-      "sha256": "ac6d14da6ba8b606b5df9bdc891b408c63204ebeecd984092ccbdf39512b4221",
-      "bytes": 20901623
+      "sha256": "fe102b64fba9cdd0a294a49e57608e3e6c3d29dcade4405c0e307e6996442b9f",
+      "bytes": 20904124
     },
     {
       "path": "vortex/offline.html",
-      "sha256": "2ff0f7a41b4cb5c549a9a4451acb0cae2b887dc348ada98f3c4432e07edc7d2a",
-      "bytes": 5761099
+      "sha256": "b528ebcc9ec2f870dc435477c5b0ada667486ed07049e8d1e9238df1002570f8",
+      "bytes": 5772497
     }
   ]
 }
