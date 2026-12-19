@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101314">
+  <meta name="referrer" content="no-referrer">
+  <title>Vortex Safari · iPhone shortcut</title>
+  <style>
+    :root{color-scheme:dark;--cream:#d1baa2;--ink:#f2f0eb;--muted:#b3bab6;--line:#353b3a;background:#101314;color:var(--ink);font:16px/1.5 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}
+    body{max-width:620px;margin:auto;padding:max(12px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));overflow-wrap:anywhere}
+    a,summary{color:var(--cream);text-underline-offset:3px}
+    svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75;flex:none}
+    nav a,button{display:inline-flex;min-height:44px;align-items:center;gap:8px;font-weight:600;text-decoration:none}
+    nav a{font-size:15px}
+    header{display:flex;align-items:center;gap:16px;margin:23px 0 16px}
+    header svg{width:54px;height:54px;padding:12px;border-radius:16px;background:#2b2521;color:var(--cream);border:1px solid #503e31}
+    small{font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:var(--cream);font-weight:650}
+    h1{font-size:clamp(26px,7vw,36px);letter-spacing:-.04em;line-height:1.15;margin:2px 0 0}
+    h2{font-size:21px;letter-spacing:-.02em;margin:0 0 16px}
+    p{margin:0;color:var(--muted)}
+    section{margin-top:26px;padding-top:24px;border-top:1px solid var(--line)}
+    ol{margin:0;padding-left:1.4rem}
+    li{padding-left:5px}
+    li+li{margin-top:14px}
+    li::marker{font-weight:700;color:var(--cream)}
+    strong{font-weight:620;color:var(--ink)}
+    .source{background:#191d1e;border:1px solid var(--line);border-radius:18px;margin:20px 0 0;padding:0 16px 16px}
+    summary{cursor:pointer;min-height:48px;line-height:1.35;padding:14px 0;font-size:15px;font-weight:600}
+    textarea{background:#101314;color:var(--ink);display:block;resize:vertical;width:100%;min-width:0;min-height:200px;border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:15px;white-space:pre-wrap;font:16px/1.4 ui-monospace,monospace}
+    button{width:100%;min-height:50px;justify-content:center;color:#751e18;background:var(--cream);font:inherit;font-weight:650;padding:10px 14px;border:0;border-radius:12px;cursor:pointer}
+    button:disabled{opacity:.55;cursor:default}
+    :focus-visible{outline:2px solid var(--cream);outline-offset:3px}
+    #status:not(:empty){margin-top:12px;font-size:14px}
+    .note{font-size:14px;margin-top:16px}
+    footer{margin-top:24px;padding-top:14px;border-top:1px solid var(--line);font-size:14px}
+    footer a{display:inline-block;padding:10px 0}
+  </style>
+</head>
+<body>
+  <nav><a href="../"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Back to Vortex</a></nav>
+  <main>
+    <header>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V2m-4 4 4-4 4 4M7 10H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V11a1 1 0 0 0-1-1h-2"/></svg>
+      <div><small>iPhone shortcut</small><h1>Vortex Safari</h1></div>
+    </header>
+    <p>Save supported Facebook videos and Instagram reels from the Safari tab where you’re signed in. You can use this without the Vision app.</p>
+    <div class="source">
+      <details id="review">
+        <summary>Review the shortcut code</summary>
+        <textarea id="source" readonly spellcheck="false" autocapitalize="none" aria-label="Shortcut code"></textarea>
+      </details>
+      <button id="copyScript" type="button" disabled>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
+        Copy shortcut code
+      </button>
+      <p id="status" role="status" aria-live="polite"></p>
+      <noscript><p>Open the <a href="./shortcut.js">shortcut code</a> and copy it manually.</p></noscript>
+    </div>
+    <p class="note">The shortcut adds a video link to the current page. It sends no video link or login information to Vortex. Review the code before running it.</p>
+    <section>
+      <h2>Set up once</h2>
+      <ol>
+        <li>Copy the code above. In Apple’s <strong>Shortcuts</strong> app, tap <strong>+</strong> and name the shortcut <strong>Vortex Safari</strong>.</li>
+        <li>Add <strong>Run JavaScript on Webpage</strong>. Replace all the sample code with the code you copied.</li>
+        <li>Open <strong>Details</strong> and turn on <strong>Show in Share Sheet</strong>. In the <strong>Receive</strong> row, select only <strong>Safari Web Pages</strong>.</li>
+        <li>Use <strong>Shortcut Input</strong> as the webpage in the action. Tap <strong>Done</strong> to save.</li>
+      </ol>
+      <p class="note">If scripts are off, review Apple’s <a href="https://support.apple.com/guide/shortcuts/apdfeb05586f/ios">Allow Running Scripts settings</a>. Only run code you trust.</p>
+    </section>
+    <section>
+      <h2>Save a video</h2>
+      <ol>
+        <li>Copy the post link from Vortex and paste it into <strong>Safari’s address bar</strong> so the post stays in the browser. Sign in on Facebook or Instagram if needed.</li>
+        <li>Play the video. Leave full screen and keep the player visible. In Safari, choose <strong>Share → Vortex Safari</strong>.</li>
+        <li>When the link appears, press and hold <strong>Hold to save video</strong>, then choose <strong>Download Linked File</strong>.</li>
+      </ol>
+      <p class="note">Only save videos you have permission to copy. The player must provide a direct, unprotected video file. Some streams and reels won’t offer a link.</p>
+    </section>
+  </main>
+  <footer><a href="https://support.apple.com/guide/shortcuts/apdb71a01d93/ios">Apple’s guide to JavaScript shortcuts ↗</a></footer>
+  <script>
+    const button = document.getElementById('copyScript');
+    const source = document.getElementById('source');
+    const statusLine = document.getElementById('status');
+    // Present the source as plain text. It runs only in the user's Safari shortcut.
+    fetch('./shortcut.js', {credentials:'omit', redirect:'error', cache:'no-store'})
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        const text = await response.text();
+        if (!text.trim() || text.trimStart().startsWith('<')) throw new Error();
+        source.value = text;
+        button.disabled = false;
+      })
+      .catch(() => { statusLine.textContent = 'Couldn’t load the code. Check your connection and reload this page.'; });
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(source.value);
+        statusLine.textContent = 'Copied. Paste it into Run JavaScript on Webpage in Shortcuts.';
+      } catch {
+        document.getElementById('review').open = true;
+        source.focus();
+        source.select();
+        source.setSelectionRange(0, source.value.length);
+        statusLine.textContent = 'Automatic copy is unavailable. Touch and hold the code, choose Select All if needed, then tap Copy.';
+      }
+    });
+  </script>
+</body>
+</html>

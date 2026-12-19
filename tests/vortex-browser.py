@@ -597,9 +597,15 @@ def verify_safari_chooser(browser):
     dialog.wait_for(state='visible')
     assert page.locator('#openPost').is_hidden()
     assert page.locator('#openPost').get_attribute('href') is None
-    assert 'installed Vision' in page.locator('#postDescription').inner_text()
+    assert 'Share → Vortex Safari' in page.locator('#postDescription').inner_text()
+    assert page.locator('#postInPhone').is_hidden()
+    assert page.locator('#safariSetup').get_attribute('href') == './safari/'
     assert page.locator('#postInPhone').get_attribute('href') == 'visionapp://downloads?' + urlencode({'post':post})
     assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth+1')
+    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:undefined})")
+    page.locator('#copyPost').click()
+    page.locator('#postCopyFallback').wait_for(state='visible')
+    assert page.locator('#postCopyFallback').input_value() == post
     assert not api.jobs['alice'], 'Private choice scheduled a public request'
     page.locator('#postDismiss').click()
     page.locator('#sourceSubmit').click()

@@ -141,28 +141,29 @@ viewer open through the save. Only save videos you have permission to copy.
 
 ### Safari on iPhone
 
-Private downloads require the installed Vision app, signed in once. Adding the
-website to your Home Screen does not install the private viewer or Share
-extension. Opening the Facebook or Instagram app cannot return a video to
-the Vortex website.
+**Without the Vision app**, set up [Vortex Safari](https://jrdn-r.github.io/vision/vortex/safari/)
+once in Apple Shortcuts. This route works independently of the Vision app's
+signing period. The website cannot read another app's signed-in player.
 
-1. **Starting on [Vortex](https://jrdn-r.github.io/vision/vortex/)**, paste a
-   Facebook post or Instagram reel. Tap the arrow to check a public link
-   in Vortex. If sign-in is required, choose **Open in Vision for iPhone**.
-   To skip the public lookup, tap **Private post? View options** after
-   pasting. In the installed app, tap **Open Facebook privately** or
-   **Open Instagram privately**. A private save finishes in Files and does
-   not create a download on the website.
-2. **Starting on a post in Safari**, sign in if needed, play the intended video
-   and tap Safari's toolbar **Share → Vortex**. If Vortex is missing, use
-   **More → Edit** in the row of apps. Choose **Save to Files** when offered
-   and keep the sheet open until the file picker appears.
+1. Paste the post into Vortex. Tap the arrow to check it publicly, or choose
+   **Private post? Save in Safari** to skip the server lookup.
+2. Choose **Copy post link** and paste it into Safari's address bar. If the
+   post is already open in Safari you can start there.
+3. Sign in on the site and play the intended video. Leave full screen with the
+   video visible. Tap **Share → Vortex Safari**, then press and hold **Hold to
+   save video** and choose **Download Linked File** if available.
 
-Safari shares the active player's direct media address with the extension for
-this one transfer. It does not share your login or cookies. Some links expire
-or only work inside the signed-in browser. In that case, use the private viewer
-in Vision and sign in there. The search arrow sends the clean post link to
-FUPCJ Server. The private route never retries publicly.
+The shortcut runs on the current webpage. It adds a link for a single supported
+direct video. It does not read login details, submit a download to FUPCJ Server
+or copy a playback address to the clipboard. Safari handles the file transfer.
+An expired link, a protected player or a segmented stream may prevent saving.
+
+**With an active Vision installation**, two additional options are available.
+Expand **Have the installed Vision app?** and choose **Open in Vision for iPhone**
+to prefill Downloads, then tap **Open privately** for the provider. Or choose
+**Share → Vortex** on the playing post and tap **Save to Files** in the extension.
+The extension can use a signed media address but does not receive Safari cookies.
+If the file also needs the browser login, use the private viewer in Vision.
 
 On desktop and in the native workspace search box, Vortex tries the public
 lookup first. When a post requires sign-in or cannot be retrieved, open the

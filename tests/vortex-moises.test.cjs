@@ -353,12 +353,37 @@ test('iPhone browser handoff prefills only a post, never a signed playback URL o
   const link = h.node('postInPhone');
   assert.equal(link.hidden, false);
   assert.equal(link.href, 'visionapp://downloads?post=' + encodeURIComponent(post));
-  assert.match(h.node('postDescription').textContent, /installed Vision iPhone app/);
+  assert.match(h.node('postDescription').textContent, /Share → Vortex Safari/);
+  assert.match(h.node('postDetails').textContent, /No Vision app needed/);
+  assert.equal(h.node('postNativeOptions').open, false);
   assert.equal(h.node('openPost').hidden, true);
   assert.equal(h.node('openPost').onclick, null);
   assert.equal(h.calls.length, 0);
   h.evaluate('clearPostHelp()');
   assert.equal(link.hidden, true);
+});
+
+test('Safari only copies the sanitized post following a tap, with a manual fallback', async () => {
+  const h = harness({ios:true}), copied = [];
+  h.sandbox.navigator.clipboard = {writeText: async url=>copied.push(url)};
+  const post = 'https://www.facebook.com/share/v/abc/';
+  h.node('sourceInput').value = post + '?tracking=extra';
+  h.evaluate('submitSource(true)');
+  h.node('privateOptions').onclick();
+  assert.deepEqual(copied, []);
+  await h.node('copyPost').onclick();
+  assert.deepEqual(copied, [post]);
+  assert.equal(h.node('postCopyFallback').hidden, true);
+  delete h.sandbox.navigator.clipboard;
+  const fallback = h.node('postCopyFallback');
+  fallback.focus = fallback.select = () => {};
+  await h.node('copyPost').onclick();
+  assert.equal(fallback.hidden, false);
+  assert.equal(fallback.value, post);
+  assert.equal(h.calls.length, 0);
+  h.evaluate('clearPostHelp()');
+  assert.equal(fallback.value, '');
+  assert.equal(h.node('copyPost').onclick, null);
 });
 
 test('iPhone and iPad paste stays on Vortex and Enter looks up only the clean post', async () => {

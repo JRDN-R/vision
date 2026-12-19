@@ -40,6 +40,10 @@ function clearPostHelp() {
   $('privateOptions').onclick = null;
   $('postHelp').hidden = true;
   $('postHelp').onclick = null;
+  $('copyPost').onclick = null;
+  $('postCopyFallback').value = '';
+  $('postCopyFallback').hidden = true;
+  $('safariActions').hidden = true;
   if ($('postDialog').open) $('postDialog').close();
   for (const id of ['openPost', 'postInPhone']) {
     $(id).removeAttribute('href');
@@ -59,13 +63,38 @@ function showPostOptions(post, source = '') {
   // An ordinary provider link can launch the Facebook or Instagram app.
   // Neither app can hand playback back to this web page.
   const apple = isAppleBrowser();
+  $('safariActions').hidden = !apple;
+  $('postNativeOptions').open = false;
+  $('postCopyFallback').value = '';
+  $('postCopyFallback').hidden = true;
+  $('copyPost').onclick = null;
   phone.hidden = !apple;
   link.hidden = apple;
   if (apple) {
     link.removeAttribute('href');
     link.onclick = null;
-    $('postDescription').textContent = 'The Vortex website can’t use your ' + post.provider + ' login. Private downloads require the installed Vision iPhone app.';
-    $('postDetails').textContent = 'In Vision, tap “Open ' + post.provider + ' privately”, sign in and play the video. If Download appears, save it to Files.';
+    $('postTitle').textContent = 'Save in Safari';
+    $('postDescription').textContent = 'Paste the post link into Safari’s address bar. Sign in on ' + post.provider + ', play the video, then tap Share → Vortex Safari.';
+    $('postDetails').textContent = 'First time? Set up the Apple shortcut below. No Vision app needed. Supported videos save in Safari, outside Vortex history.';
+    const copy = $('copyPost'), fallback = $('postCopyFallback');
+    copy.textContent = 'Copy post link';
+    const copyLink = async () => {
+      if (!current() || copy.onclick !== copyLink) return;
+      try {
+        await navigator.clipboard.writeText(post.url);
+        if (!current() || copy.onclick !== copyLink) return;
+        copy.textContent = 'Link copied';
+        $('postDetails').textContent = 'After sharing, hold the video link and choose Download Linked File. Only complete video files are supported.';
+      } catch {
+        if (!current() || copy.onclick !== copyLink) return;
+        fallback.value = post.url;
+        fallback.hidden = false;
+        fallback.focus();
+        fallback.select();
+        $('postDetails').textContent = 'Copy the selected link and paste it into Safari’s address bar.';
+      }
+    };
+    copy.onclick = copyLink;
     phone.href = 'visionapp://downloads?post=' + encodeURIComponent(post.url);
     phone.onclick = event => {
       if (!current()) { event.preventDefault(); return; }
