@@ -146,7 +146,7 @@ class UltraStandby:
 
     def titles_pending(self):
         with self.local.db() as db:
-            return bool(db.execute("SELECT 1 FROM title_eyes_jobs WHERE status IN ('queued','processing') LIMIT 1").fetchone())
+            return bool(db.execute("SELECT 1 FROM title_eyes_jobs WHERE status IN ('queued','processing') AND retry_at<=? LIMIT 1",(time.time(),)).fetchone())
 
     def obs_title_priority(self):
         from title_eyes_standby import obs_active

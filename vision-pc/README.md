@@ -61,6 +61,31 @@ OpenAI and Google billing limits and alerts should be configured separately.
 `main`; Project Settings changes only affect *new* video imports.
 No separate Google Cloud Run deployment is needed.
 
+## MediaShare title scans
+
+Run the **Update** commands below on FUPCJ Server outside a live service.
+The update briefly restarts the processor. It uses the installed Qwen model
+and migrates existing scan jobs automatically.
+
+When MediaShare shows **Slide saved**, the PC has committed both the image and
+its scan job to SQLite. Closing the tab stops the local animation. The PC
+continues scanning and publishing the result independently. Interrupted work
+resumes on processor restart. A failed scan gets up to three more attempts
+after delays of 1, 3 and 10 minutes. Other slides can run during those delays.
+The PC must be awake with the visual worker enabled and sufficient memory.
+
+After the retry limit, open the failed slide in History and use **Retry scan**.
+This also works for previous failures still in the server's 30-day editing
+window. It reads the stored image and preserves the original upload time,
+image key, service assignment and notes. It cannot change a completed title.
+Replacement and deletion invalidate the old job. Scan failures log only the
+attempt number, exception type and retry decision.
+
+To verify after updating, use the next intended slide. Wait for **Slide saved**,
+close the page and check History later. For offline checks, run
+`python -m unittest test_title_eyes test_media_share test_media_availability test_media_assignments test_local_standby`
+from `vision-pc`. Tests use simulated model responses and publication.
+
 ## Update an installed FUPCJ Server for saved projects and background conversations
 
 Run this once from **administrator PowerShell** on the FUPCJ Server after downloading the updated Vision app:

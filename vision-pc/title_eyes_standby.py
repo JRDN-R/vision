@@ -227,7 +227,7 @@ class Standby:
         with self.service.db() as db:
             # Accepted live-slide work gets the next free lock. A deferred
             # video job (for example while OBS is open) must not starve it.
-            if db.execute("SELECT 1 FROM title_eyes_jobs WHERE uid LIKE 'mediashare:%' AND status IN ('queued','processing') LIMIT 1").fetchone():
+            if db.execute("SELECT 1 FROM title_eyes_jobs WHERE uid LIKE 'mediashare:%' AND status IN ('queued','processing') AND retry_at<=? LIMIT 1",(time.time(),)).fetchone():
                 return False
             if db.execute("SELECT 1 FROM project_runs WHERE provider='local_llama_cpp' AND status IN ('queued','preparing','submitting','in_progress','saving') LIMIT 1").fetchone():
                 return True

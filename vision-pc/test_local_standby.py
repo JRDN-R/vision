@@ -57,7 +57,7 @@ class StandbyTests(unittest.TestCase):
         self.dbfile = self.root / 'test.db'
         with self.db() as db:
             db.executescript('''
-                CREATE TABLE title_eyes_jobs(status TEXT);
+                CREATE TABLE title_eyes_jobs(status TEXT, retry_at REAL DEFAULT 0);
                 CREATE TABLE project_runs(provider TEXT, status TEXT, local_profile_json TEXT);
                 CREATE TABLE frame_collections(status TEXT, retry_at REAL);
                 CREATE TABLE project_naming(status TEXT);
@@ -93,11 +93,18 @@ class StandbyTests(unittest.TestCase):
 
     def title(self):
         with self.db() as db:
-            db.execute("INSERT INTO title_eyes_jobs VALUES('queued')")
+            db.execute("INSERT INTO title_eyes_jobs(status) VALUES('queued')")
 
     def assert_unlocked(self):
         with exclusive_file(self.root / 'local-inference.lock'):
             pass
+
+    def test_retry_delay_does_not_reserve_the_model(self):
+        self.title()
+        self.assertTrue(self.pool.titles_pending())
+        with self.db() as db:
+            db.execute('UPDATE title_eyes_jobs SET retry_at=9999999999')
+        self.assertFalse(self.pool.titles_pending())
 
     def test_weekdays_midnight_and_status(self):
         monday = datetime(2026, 10, 19)

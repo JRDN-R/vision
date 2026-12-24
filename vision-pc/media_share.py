@@ -16,7 +16,7 @@ import requests
 from flask import g, jsonify, request
 from firebase_auth import FirebaseIdentity, InvalidIdentity, IdentityUnavailable
 from title_eyes import ACTIVE, prepare_image
-from media_share_assignments import Assignments
+from media_share_assignments import Assignments, decode_field
 
 PROJECT = 'fupc-media'
 API_KEY = 'AIzaSyCZXC3ALGAKcv8eJRMaO_rX-_u5d5FBZ24'  # Public Firebase client identifier.
@@ -173,6 +173,8 @@ class MediaShare:
         return dict(id=row['id'],revision=row['revision'],imageKey=row['image_key'],imageRevision=row['image_revision'],
             title=row['title'],titleStatus=row['title_status'],titleRevision=row['title_revision'],uncertain=bool(row['uncertain']),
             phase=(job or {}).get('phase',''),text=row['text'],published=row['published']>=row['revision'],
+            canRetryTitle=row['title_status']=='error',
+            titleRetrying=bool(job and job['status']=='queued' and job['retry_count']),
             publishError=row['publish_error'],availableStartingDate=row.get('available_starting_date',''),
             targetServicePeriod=row.get('target_service_period',''),worker=worker)
 
@@ -200,6 +202,10 @@ class MediaShare:
 
         @self.app.post('/api/media-share/drops')
         def create():return self.upload()
+
+        @self.app.post('/api/media-share/drops/<ident>/retry-title')
+        def retry_title(ident):
+            return self.retry_title(ident)
 
         @self.app.route('/api/media-share/drops/<ident>',methods=['GET','PATCH','DELETE','POST'])
         def item(ident):
@@ -237,6 +243,67 @@ class MediaShare:
             self.signal()
             return jsonify(deleted=True) if request.method=='DELETE' else jsonify(self.public(self.row(ident)))
 
+    def check_queue(self,db,uid):
+        if db.execute(f'SELECT COUNT(*) FROM title_eyes_jobs WHERE status IN {ACTIVE}').fetchone()[0]>=20:
+            raise self.Error('The title queue is full. Try again shortly.',429)
+        if db.execute(f'SELECT COUNT(*) FROM title_eyes_jobs WHERE uid=? AND status IN {ACTIVE}',(uid,)).fetchone()[0]>=3:
+            raise self.Error('Three slides are already waiting for this device.',429)
+
+    def saved_picture(self,row):
+        # Successful publication releases the outbox's image. Read only this
+        # server-issued chunk set, with the same user permissions as History.
+        if row['image'] is not None:return row['image']
+        key=row['image_key']
+        headers={'Authorization':request.headers['Authorization']}
+        pieces=[]
+        try:
+            if not 1<=row['chunks']<=4:raise ValueError()
+            for i in range(row['chunks']):
+                with requests.get(BASE+f'chunk_{key}_{i}',headers=headers,timeout=(5,15)) as r:
+                    r.raise_for_status()
+                    fields=r.json()['fields']
+                kind,owner,index,piece=(decode_field(fields[k]) for k in ('kind','key','index','data'))
+                if (kind,owner,index)!=('chunk',key,i) or not isinstance(piece,str) or len(piece)>700000:
+                    raise ValueError()
+                pieces.append(piece)
+            prefix='data:image/jpeg;base64,'
+            encoded=''.join(pieces)
+            if not encoded.startswith(prefix):raise ValueError()
+            return prepare_image(base64.b64decode(encoded[len(prefix):],validate=True),max_bytes=2*1024*1024)
+        except (requests.RequestException,ValueError,KeyError,TypeError,AttributeError):
+            raise self.Error('Could not read the saved slide. Check the image in History and try again.',503) from None
+
+    def retry_title(self,ident):
+        value=request.get_json(silent=True)
+        def check(row):
+            if (not isinstance(value,dict) or type(value.get('revision')) is not int or
+                    value['revision']!=row['revision'] or value.get('imageKey')!=row['image_key']
+                    or row['title_status']!='error'):
+                raise self.Error('This slide changed or already has a scan. Refresh History.',409)
+        row=self.row(ident)
+        check(row)
+        settings=self.titles.sessions.local.settings
+        if not settings.get('enabled') or not settings.get('visualEnabled'):
+            raise self.Error('Enable the title-eyes model on FUPCJ Server.',503)
+        # Never hold the queue lock during a Firestore download. Revalidate
+        # after it, including a concurrent retry, replacement, or deletion.
+        picture=self.saved_picture(row)
+        with self.lock,self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            check(self.row(ident))
+            self.check_queue(db,g.uid)
+            now=time.time()
+            job=secrets.token_hex(12)
+            db.execute("DELETE FROM title_eyes_jobs WHERE id=? AND status='error'",(row['job'],))
+            db.execute('INSERT INTO title_eyes_jobs(id,uid,request_id,status,phase,image,created,expires) VALUES(?,?,?,?,?,?,?,?)',
+                       (job,g.uid,secrets.token_hex(16),'queued','Waiting for title worker',picture,now,now+7*86400))
+            # Keep the original receipt, service assignment, image and upload
+            # order intact. A rescan must never promote a slide to newest.
+            db.execute("""UPDATE media_share_drops SET job=?,title_status='queued',title_revision=title_revision+1,
+                          revision=revision+1,updated=?,retry_at=0 WHERE id=?""",(job,now,ident))
+        self.titles.wake.set();self.signal()
+        return jsonify(self.public(self.row(ident))),202
+
     def upload(self,ident=None):
         rid=request.form.get('requestId','')
         if not re.fullmatch(r'[A-Za-z0-9_-]{8,80}',rid):raise self.Error('A unique upload request ID is required.')
@@ -257,10 +324,7 @@ class MediaShare:
             if old:
                 if old['deleted']:raise self.Error('That upload has been removed. Choose the image again.',410)
                 return jsonify(self.public(dict(old))),202
-            if db.execute(f'SELECT COUNT(*) FROM title_eyes_jobs WHERE status IN {ACTIVE}').fetchone()[0]>=20:
-                raise self.Error('The title queue is full. Try again shortly.',429)
-            if db.execute(f'SELECT COUNT(*) FROM title_eyes_jobs WHERE uid=? AND status IN {ACTIVE}',(g.uid,)).fetchone()[0]>=3:
-                raise self.Error('Three slides are already waiting for this device.',429)
+            self.check_queue(db,g.uid)
             if db.execute('SELECT COUNT(*) FROM media_share_drops WHERE created>?',(time.time()-3600,)).fetchone()[0]>=100:
                 raise self.Error('The hourly MediaShare upload limit has been reached.',429)
             if not ident and db.execute('SELECT COUNT(*) FROM media_share_drops').fetchone()[0]>=500:
