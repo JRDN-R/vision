@@ -35,43 +35,82 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     private var expectedSize: Int64 = -1
     private var expectedDuration: Double = 0
     private let automatic: Bool
+    private let currentUID: () -> String?
+    private var target: MetaPost
+    private var activeNavigation: WKNavigation?
+    private var committedPage: URL?
     private var continued = false
     private var triedPlayback = false
     private var checkUntil = Date.distantPast
+    private var firstLoadLimit = Date.distantFuture
+    private var probeFailures = 0
 
-    init(post: MetaPost, automatic: Bool = false) {
+    var checkExpired: Bool {
+        Date() >= (checkUntil == .distantPast ? firstLoadLimit : checkUntil)
+    }
+
+    init(post: MetaPost, automatic: Bool = false, currentUID: @escaping () -> String? = { NativeSession.currentUID }) {
         self.post = post
+        self.target = post
+        self.currentUID = currentUID
         self.automatic = automatic
         host = post.url.host ?? post.provider
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
-        // Permit inline, muted playback after Instagram's web choice. Never
-        // grant autoplay with sound in the background viewer.
         config.mediaTypesRequiringUserActionForPlayback = post.provider == "Instagram" ? .audio : .all
-        if automatic { config.defaultWebpagePreferences.preferredContentMode = .mobile }
+        if post.provider == "Instagram" { config.defaultWebpagePreferences.preferredContentMode = .mobile }
         browser = WKWebView(frame: .zero, configuration: config)
         super.init()
+        if post.provider == "Instagram" {
+            // Instagram can give embedded WebKit a segmented blob player even
+            // for a Reel it offers to mobile Safari as a complete MP4.
+            // Request that mobile layout only in this disposable viewer.
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            let version = "\(os.majorVersion).\(os.minorVersion)"
+            let cpu = version.replacingOccurrences(of: ".", with: "_")
+            browser.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS \(cpu) like Mac OS X) " +
+                "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(version) Mobile/15E148 Safari/604.1"
+        }
         browser.navigationDelegate = self
-        browser.allowsBackForwardNavigationGestures = true
+        browser.allowsBackForwardNavigationGestures = !automatic
     }
 
     func openPost() {
         guard !busy, !closed else { return }
+        target = post
+        committed = false
+        committedPage = nil
         continued = false
         triedPlayback = false
-        checkUntil = Date().addingTimeInterval(12)
+        probeFailures = 0
+        checkUntil = .distantPast
+        firstLoadLimit = Date().addingTimeInterval(18)
         error = nil
-        browser.load(URLRequest(url: post.url))
+        activeNavigation = browser.load(URLRequest(url: post.url))
+    }
+
+    // For a share link, only Instagram's initial top-level navigation can
+    // supply the actual shortcode. Once bound it cannot switch to a new Reel.
+    private func mayResolveShare(_ url: URL?) -> Bool {
+        committedPage == nil && target.resolvedInstagramShare(url) != nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
-        guard !closed, MetaPost.browserHost(action.request.url) != nil,
-              !automatic || post.matchesInstagramPost(action.request.url) else {
+        let url = action.request.url
+        let resolving = action.navigationType == .other && action.targetFrame?.isMainFrame == true && mayResolveShare(url)
+        guard !closed, MetaPost.browserHost(url) != nil,
+              !automatic || target.matchesInstagramPost(url) || resolving else {
             decisionHandler(.cancel)
-            error = "This viewer only opens Facebook and Instagram. Return to the post to continue."
+            // An attempted handoff to the Instagram app must not invalidate
+            // the still-visible website or stop looking for its web option.
+            if automatic && !target.matchesInstagramPost(committedPage) && url?.scheme == "https" {
+                error = "Instagram needs you to open the post yourself."
+            } else if !automatic && action.navigationType == .linkActivated {
+                error = "This viewer only opens Facebook and Instagram. Return to the post to continue."
+            }
             return
         }
         if action.targetFrame == nil {
@@ -84,27 +123,58 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        let allowed = MetaPost.browserHost(response.response.url) != nil && (!automatic || post.matchesInstagramPost(response.response.url))
-        decisionHandler(!response.isForMainFrame || allowed ? .allow : .cancel)
+        guard response.isForMainFrame else { decisionHandler(.allow); return }
+        let url = response.response.url
+        if committedPage == nil, let resolved = target.resolvedInstagramShare(url) { target = resolved }
+        let allowed = MetaPost.browserHost(url) != nil && (!automatic || target.matchesInstagramPost(url))
+        if !allowed && automatic { error = "Instagram needs you to open the post yourself." }
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        activeNavigation = navigation
         committed = false
         video = nil
         error = nil
-        if !busy { status = "Opening the post…" }
+        if !busy { status = continued ? "Opening the Reel in the browser…" : "Opening the post…" }
+    }
+
+    private func documentReady(_ webView: WKWebView) {
+        guard !closed, let page = webView.url, let value = MetaPost.browserHost(page),
+              !automatic || target.matchesInstagramPost(page) else { return }
+        host = value
+        committed = true
+        committedPage = page
+        // The web choice can load a second document at the original path
+        // with a different query. Do not spend the entire budget connecting.
+        if checkUntil == .distantPast {
+            checkUntil = Date().addingTimeInterval(16)
+        }
+        if !busy && video == nil {
+            status = target.matchesInstagramPost(page) ? "Checking the Reel…" : "Sign in if asked, then play the video."
+        }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard let value = MetaPost.browserHost(webView.url) else { return }
-        host = value
-        committed = true
+        guard navigation === activeNavigation else { return }
+        documentReady(webView)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === activeNavigation else { return }
+        documentReady(webView)
+        Task { [weak self] in await self?.poll() }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError failure: Error) {
-        if (failure as NSError).code != NSURLErrorCancelled { pageFailed() }
+        guard navigation === activeNavigation else { return }
+        if (failure as NSError).code == NSURLErrorCancelled, let previous = committedPage,
+           webView.url == previous || (target.matchesInstagramPost(previous) && target.matchesInstagramPost(webView.url)) {
+            documentReady(webView)
+        } else { pageFailed() }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError failure: Error) {
+        guard navigation === activeNavigation else { return }
         if (failure as NSError).code != NSURLErrorCancelled { pageFailed() }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { pageFailed() }
@@ -116,27 +186,65 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     private func inspect() async -> Video? {
-        guard committed, let page = browser.url, MetaPost.browserHost(page) != nil else { return nil }
-        let samePost = post.matchesInstagramPost(page)
+        guard committed, !closed, let page = browser.url, MetaPost.browserHost(page) != nil,
+              currentUID() == post.uid else { return nil }
+        let samePost = target.matchesInstagramPost(page)
         guard !automatic || samePost else { return nil }
+        let navigation = activeNavigation
+        let mayAct = samePost && !checkExpired && !busy
+        // The local check is mounted behind the workspace. Use the foreground
+        // scene for visibility here, just as Safari uses the active share sheet.
+        let foreground = browser.window?.windowScene?.activationState == .foregroundActive
+        guard !automatic || foreground else { return nil }
+        let script = """
+            if (location.href !== page) return {state:'changing'};
+            if (automatic && Array.from(document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')).some(el =>
+                el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+                (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true}))))
+                return {state:'login'};
+            const result = \(MetaPlayback.inspect);
+            if (checkPrompt && result.state !== 'restricted' && result.state !== 'ambiguous' &&
+                \(MetaPlayback.continueOnWeb)) return {state:'continued'};
+            if (startPlayback && result.state === 'idle' && \(MetaPlayback.playInline)) return {state:'starting'};
+            if (result.state === 'ready' && automatic)
+                result.canonical = document.querySelector('meta[property="og:url"]')?.content || '';
+            return result;
+            """
         let value: Any?
-        if automatic {
-            value = try? await browser.callAsyncJavaScript("""
-                if (location.href !== page || document.querySelector('input[type=password],input[autocomplete="one-time-code"]'))
-                    return {state:'restricted'};
-                const result = \(MetaPlayback.inspect);
-                if (result.state === 'ready')
-                    result.canonical = document.querySelector('meta[property="og:url"]')?.content || '';
-                return result;
-                """, arguments: ["page":page.absoluteString], in: nil, contentWorld: .defaultClient)
-        } else {
-            value = try? await browser.evaluateJavaScript(MetaPlayback.inspect, in: nil, contentWorld: .defaultClient)
+        do {
+            value = try await browser.callAsyncJavaScript(
+                automatic ? script.replacingOccurrences(of: "document.hidden || ", with: "") : script,
+                arguments: ["page": page.absoluteString, "automatic": automatic,
+                            "checkPrompt": mayAct && !continued, "startPlayback": mayAct && !triedPlayback],
+                in: nil, contentWorld: .defaultClient)
+        } catch {
+            // A same-post navigation can tear down the old JS context during
+            // the click. Let didCommit/didFinish resume on the new document.
+            guard navigation === activeNavigation, committed, !closed else { return nil }
+            probeFailures += 1
+            if probeFailures >= 3 {
+                status = "Couldn’t check this page. Reopen the post or play the video."
+            }
+            return nil
         }
-        guard committed, !closed, browser.url == page, let info = value as? [String: Any] else { return nil }
+        guard committed, !closed, navigation === activeNavigation, browser.url == page,
+              currentUID() == post.uid, let info = value as? [String: Any] else { return nil }
+        probeFailures = 0
         switch info["state"] as? String {
+        case "continued":
+            continued = true
+            triedPlayback = false
+            status = "Opening the Reel in the browser…"
+        case "starting":
+            triedPlayback = true
+            status = "Checking playback…"
+        case "login":
+            self.error = "Instagram needs you to sign in."
+        case "changing":
+            break
         case "ready":
             if automatic, let canonical = info["canonical"] as? String, !canonical.isEmpty,
-               !post.matchesInstagramPost(URL(string: canonical)) { return nil }
+               !target.matchesInstagramPost(URL(string: canonical)) { return nil }
             guard let raw = info["url"] as? String, let url = URL(string: raw), MetaFile.accepts(url),
                   let duration = info["duration"] as? Double, duration.isFinite, duration > 0, duration < 115200,
                   let width = info["width"] as? Int, let height = info["height"] as? Int else {
@@ -149,20 +257,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
         case "restricted": status = "This video has download restrictions."
         case "ambiguous": status = "Play just the video you want to save."
         default:
-            if samePost, !busy, !continued, Date() < checkUntil, NativeSession.currentUID == post.uid {
-                let clicked = try? await browser.evaluateJavaScript(MetaPlayback.continueOnWeb, in: nil, contentWorld: .defaultClient)
-                if clicked as? Bool == true {
-                    continued = true
-                    status = "Checking the Reel…"
-                    return nil
-                }
-            }
-            if samePost, continued, !triedPlayback, !busy, Date() < checkUntil,
-               browser.url == page, NativeSession.currentUID == post.uid {
-                let started = try? await browser.evaluateJavaScript(MetaPlayback.playInline, in: nil, contentWorld: .defaultClient)
-                triedPlayback = started as? Bool == true
-            }
-            status = "Sign in on the website if asked, then play the video."
+            status = samePost && !checkExpired ? "Checking the Reel…" : "Sign in if asked, then play the video."
         }
         return nil
     }
@@ -376,7 +471,7 @@ struct MetaViewer: View {
             while !Task.isCancelled {
                 guard NativeSession.currentUID == model.post.uid else { dismiss(); return }
                 await model.poll()
-                do { try await Task.sleep(nanoseconds: 900_000_000) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(model.checkExpired ? 900 : 350)) } catch { return }
             }
         }
     }

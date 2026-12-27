@@ -42,7 +42,7 @@ class Adapter:
             return instagram_shortcode(value) is not None
         if self.name == 'instagram-web':
             from vortex_meta import meta_post
-            return bool(instagram_shortcode(value) and meta_post(value))
+            return name == 'instagram' and bool(meta_post(value))
         return name in self.platforms
 
     def configured(self, request):
@@ -74,6 +74,10 @@ class Adapter:
                 except Exception as exc:
                     if type(exc) is RuntimeError and str(exc) == 'login':
                         raise worker.SourceError('Instagram requires sign-in.', category='authentication') from None
+                    if type(exc) is RuntimeError and str(exc) == 'browser_init':
+                        raise worker.SourceError('The Instagram browser could not start.', category='instagram_browser') from None
+                    if type(exc) is RuntimeError and str(exc) == 'no_player':
+                        raise worker.SourceError('No complete video found.', category='instagram_no_player') from None
                     raise worker.SourceError('Instagram did not return a playable video.') from None
                 return worker.browser_artifact(dict(request, input=post), url, duration)
             if self.name == 'yt-dlp':
@@ -156,7 +160,7 @@ def selection(value):
 
 
 def instagram_shortcode(value):
-    if platform(value) != 'instagram':
+    if platform(value) != 'instagram' or urlsplit(value).path.startswith('/share/'):
         return None
     match = re.fullmatch(r'/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/([A-Za-z0-9_-]{1,64})/?', urlsplit(value).path)
     return match[1] if match else None
@@ -323,7 +327,7 @@ def download_stream(url, request, client=None, *, stem='source'):
             session.close()
 
 
-def finish_artifact(artifact, media, request):
+def finish_artifact(artifact, media, request, *, required_mux_duration=None):
     import vortex_worker as worker
     source_duration = worker.number(media.get('duration'))
     if source_duration:
@@ -340,6 +344,15 @@ def finish_artifact(artifact, media, request):
     duration = worker.number((probe.get('format') or {}).get('duration'))
     if not duration:
         raise worker.WorkerError('The media duration could not be verified.', category='invalid_media')
+    if required_mux_duration is not None:
+        # A mixed progressive/DASH descriptor is provisional. Check the file
+        # and both full-length tracks before any trim or audio-only export.
+        tolerance = max(0.15, min(1, required_mux_duration * 0.1), required_mux_duration * 0.02)
+        lengths = [duration] + [worker.number(s.get('duration')) for s in streams
+                                if s.get('codec_type') in ('video', 'audio')]
+        if (not video or not audio or
+                any(not n or abs(n - required_mux_duration) > tolerance for n in lengths)):
+            raise worker.WorkerError('A complete MP4 was unavailable.', category='invalid_media')
     if duration >= int(request.get('maxDuration', worker.DEFAULT_MAX_DURATION)):
         raise worker.DurationLimitError(request.get('maxDuration', worker.DEFAULT_MAX_DURATION))
     worker.apply_probe(media, probe)

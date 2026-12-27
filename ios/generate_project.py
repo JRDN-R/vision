@@ -63,7 +63,8 @@ def safari_script() -> str:
     # Preserve the main-frame, origin, player visibility and protection checks.
     hidden = "document.hidden || "
     for name, marker in (("inspect", "__VORTEX_PLAYBACK_INSPECT__"),
-                         ("continueOnWeb", "__VORTEX_CONTINUE_ON_WEB__")):
+                         ("continueOnWeb", "__VORTEX_CONTINUE_ON_WEB__"),
+                         ("playInline", "__VORTEX_PLAY_INLINE__")):
         probe = re.search(rf'static let {name} = #"""(.*?)"""#', source, re.DOTALL)
         if not probe or probe[1].count(hidden) != 1 or template.count(marker) != 1:
             raise ValueError(f"Check the Safari share template and MetaPlayback.{name} before building")
@@ -349,7 +350,7 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
                 "PRODUCT_NAME": "$(TARGET_NAME)", "PRODUCT_BUNDLE_IDENTIFIER": bundle_ids[name],
                 "INFOPLIST_FILE": f"Generated/{name}-Info.plist", "GENERATE_INFOPLIST_FILE": "NO",
                 "CODE_SIGN_STYLE": "Automatic", "CODE_SIGN_ENTITLEMENTS": f"Generated/{name}.entitlements",
-                "CURRENT_PROJECT_VERSION": "5", "MARKETING_VERSION": "1.1.3", "TARGETED_DEVICE_FAMILY": "1,2",
+                "CURRENT_PROJECT_VERSION": "7", "MARKETING_VERSION": "1.1.4", "TARGETED_DEVICE_FAMILY": "1,2",
                 "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator", "SUPPORTS_MACCATALYST": "NO",
                 "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO", "SWIFT_EMIT_LOC_STRINGS": "YES",
                 "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"] + ([] if name == "Vision" else ["@executable_path/../../Frameworks"]),

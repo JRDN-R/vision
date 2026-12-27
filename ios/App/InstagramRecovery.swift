@@ -31,10 +31,13 @@ struct InstagramRecovery {
         guard item.uid == uid, item.mode == .video, item.status == .failed,
               item.jobID != nil, item.localFilename == nil, item.savedAssetIdentifier == nil,
               let reason = item.lastError?.lowercased(),
-              !["drm", "protected", "rate limit", "limiting requests", "vision account", "firebase", "verification", "captcha"].contains(where: reason.contains),
+              !["drm", "protected", "rate limit", "limiting requests", "vision account", "firebase", "verification", "captcha", "too many requests", "session could not be verified"].contains(where: reason.contains),
               ["sign in", "sign-in", "signed-in", "signed in", "login", "log in", "log-in",
                "authentication required", "did not return public media", "could not retrieve this media",
-               "no public media", "denied this server access"].contains(where: reason.contains),
+               "could not start its instagram browser", "did not offer one complete video",
+               "no public media", "denied this server access", "no downloadable public media",
+               "did not return a downloadable stream", "did not return a playable video",
+               "no downloadable media was found", "did not return this media", "no public gallery media"].contains(where: reason.contains),
               let post = MetaPost(item.sourceURL, uid: item.uid), post.matchesInstagramPost(post.url) else { return nil }
         return post
     }
@@ -48,7 +51,7 @@ struct InstagramRecoveryBar: View {
     let finish: (String) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var started = false
-    @State private var deadline = Date().addingTimeInterval(12)
+    @State private var offerDeadline: Date?
 
     var body: some View {
         Group {
@@ -79,14 +82,15 @@ struct InstagramRecoveryBar: View {
                               current.jobID == record.jobID, current.retryAttempt == record.retryAttempt,
                               current.status == .failed else { finish("cancelled"); return }
                     }
-                    if model.error != nil || Date() >= deadline { finish("unavailable"); return }
+                    let timedOut = offerDeadline.map { Date() >= $0 } ?? model.checkExpired
+                    if model.error != nil || timedOut { finish("unavailable"); return }
                 }
                 await model.poll()
                 guard !Task.isCancelled, NativeSession.currentUID == model.post.uid else { return }
                 if !started, model.video != nil, !model.busy, model.saveResult == nil {
                     started = true
                     if record != nil { await model.downloadVideo() }
-                    else { deadline = Date().addingTimeInterval(60) }
+                    else { offerDeadline = Date().addingTimeInterval(60) }
                 }
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             }

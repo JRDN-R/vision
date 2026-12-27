@@ -22,7 +22,7 @@ IG_FILE = 'https://scontent.cdninstagram.com/video.mp4?token=1234'
 
 # Both Safari entry points must retain the viewer's exact guardrails.
 viewer = (ROOT / 'ios/App/MetaPlayback.swift').read_text()
-for name in ('inspect', 'continueOnWeb'):
+for name in ('inspect', 'continueOnWeb', 'playInline'):
     probe = re.search(rf'static let {name} = #"""(.*?)"""#', viewer, re.DOTALL)[1]
     for script in (SCRIPT, SHARE):
         assert probe.strip().replace('document.hidden || ', '') in script, name
@@ -33,30 +33,37 @@ def check_instagram(page, native):
     action = (SHARE + '\nExtensionPreprocessingJS.run({completionFunction: completion});'
               if native else SCRIPT)
 
-    def check(markup, behavior='ready', clicks=0, expected='idle'):
+    def check(markup, behavior='ready', clicks=0, expected='idle', *, label='Continue on web'):
         page.goto(REEL)
         page.evaluate("""([markup, behavior, src]) => {
           window.completed = [];
           window.clicks = [];
+          window.starts = [];
           window.completion = (...args) => completed.push(args);
           document.body.insertAdjacentHTML('afterbegin', markup);
-          function play() {
+          function play(source = src) {
             const video = document.querySelector('video');
             if (behavior === 'restricted') video.setAttribute('controlslist','nodownload');
+            if (behavior === 'drm') Object.defineProperty(video, 'mediaKeys', {value:{}});
+            const played = {length:behavior === 'paused' ? 0 : 1};
             for (const [key,value] of Object.entries({readyState:4,videoWidth:720,videoHeight:1280,
-                  played:{length:1},duration:10,currentSrc:src})) Object.defineProperty(video,key,{value});
+                  played,duration:10,currentSrc:source})) Object.defineProperty(video,key,{value,configurable:true});
+            video.play = async () => { starts.push(video.muted && video.playsInline); played.length = 1; };
           }
-          if (behavior === 'playing') play();
+          if (behavior === 'playing' || behavior === 'drm') play();
+          if (behavior === 'stream') play('blob:https://www.instagram.com/preview');
           document.addEventListener('click', event => {
             event.preventDefault();
-            clicks.push(event.target.textContent.trim());
+            clicks.push(event.target.textContent.trim().replace(/\\s+/g, ' '));
+            document.querySelector('[data-prompt]')?.remove();
             if (behavior === 'changed') history.replaceState({}, '', '/reel/other/');
             if (behavior !== 'timeout') setTimeout(play, 210);
           });
         }""", [markup, behavior, IG_FILE])
         page.evaluate('()=>{' + action + '\n}')
         page.wait_for_function('completed.length > 0')
-        assert page.evaluate('clicks') == ['Continue on web'] * clicks, (native, markup)
+        assert page.evaluate('clicks') == [label] * clicks, (native, markup, page.evaluate('clicks'))
+        assert page.evaluate('starts') == ([True] if behavior == 'paused' else []), (native, markup)
         completed = page.evaluate('completed')
         if native:
             result = dict(vortexSafari=1, page=REEL, state=expected)
@@ -81,6 +88,76 @@ def check_instagram(page, native):
     check('<form><button>Continue on web</button></form>')
     check('<form id="login"></form><button form="login">Continue on web</button>')
     check('<input type="password">' + button)
+    check('<input autocomplete="one-time-code">' + button)
+
+    # The mobile interstitial has the exit in the header, outside the two
+    # bottom buttons. A nested label and its parent are one control.
+    def mobile(control):
+        return f"""<div data-prompt>
+          <header style="display:flex;justify-content:space-between">
+            <span>Instagram</span>{control}
+          </header>
+          <div style="margin-top:180px">
+            <span>Watch this reel in the app</span>
+            <div role="button">Open Instagram</div><a href="/accounts/signup/">Sign up</a>
+          </div></div>"""
+
+    prompt = '<span dir="auto">Continue&nbsp;on web</span>'
+    check(mobile(prompt), 'paused', 1, 'ready')
+    check(mobile(prompt), 'stream', 1, 'ready')
+    check(mobile(prompt), 'drm', 0, 'restricted')
+    check(mobile('<a href="/reel/abc/"><div role="button">'+prompt+'</div></a>'), clicks=1, expected='ready')
+    check(mobile('<div role="link" tabindex="0"><span>'+prompt+'</span></div>'), clicks=1, expected='ready')
+    check(mobile('<a href="/reel/different/">'+prompt+'</a>'))
+    check(mobile('<a href="/reel/abc/?img_index=2">'+prompt+'</a>'))
+    check(mobile('<a href="https://www.instagram.com.evil.test/reel/abc/">'+prompt+'</a>'))
+    check(mobile('<a href="/accounts/login/">'+prompt+'</a>'))
+    check(mobile('<a href="/reel/abc/" target="_blank">'+prompt+'</a>'))
+    check(mobile('<span aria-disabled="true">'+prompt+'</span>'))
+    check(mobile('<span style="opacity:0">'+prompt+'</span>'))
+    check(mobile('<span hidden>'+prompt+'</span>'))
+    check(mobile('<input type="password">' + prompt))
+    check(mobile('<input type="hidden" name="username">' + prompt), clicks=1, expected='ready')
+    check(mobile('<div role="button" aria-label="Open Instagram">'+prompt+'</div>'))
+    check('<article>'+prompt+'</article>')
+
+    # Instagram also presents a desktop reminder with only an SVG label for
+    # the dismiss control. The visual modal does not always have an ARIA role.
+    close = """<div role="button" tabindex="0" style="position:absolute;top:15px;right:15px">
+        <div><svg aria-label="Close" role="img" width="18" height="18" viewBox="0 0 24 24">
+          <title>Close</title><polyline points="3,3 12,12 21,21" stroke="white"/>
+          <line x1="3" y1="21" x2="21" y2="3" stroke="white"/>
+        </svg></div></div>"""
+    def reminder(control=close, role=''):
+        return f"""<div data-prompt {role} style="position:fixed;z-index:99;left:0;right:0;top:140px;
+                   padding:80px 32px 30px;background:#222;color:white">
+          <div>{control}</div>
+          <div><h2>Never miss a post from <span>samplecoffee</span></h2>
+            <p>Sign up for Instagram to stay in the loop.</p>
+            <div role="button"><span>Sign up</span></div><a href="/accounts/login/">Log in</a>
+          </div></div>"""
+
+    page.set_viewport_size({'width':900,'height':820})
+    try:
+        check(reminder(), 'paused', 1, 'ready', label='Close')
+        check(reminder(), 'stream', 1, 'ready', label='Close')
+        check(reminder(), 'drm', 0, 'restricted')
+        check(reminder(role='role="dialog"'), 'ready', 1, 'ready', label='Close')
+        check(reminder(role='role="dialog"'), 'changed', 1, 'changed', label='Close')
+        check(reminder(role='role="dialog"'), 'restricted', 1, 'restricted', label='Close')
+        check(reminder('<input type="password" hidden>' + close), 'ready', 1, 'ready', label='Close')
+        check(reminder('<input type="password">' + close))
+        check(reminder('<input autocomplete="one-time-code">' + close))
+        check(reminder('<form>' + close + '</form>'))
+        check(reminder('<a href="/accounts/login/">' + close + '</a>'))
+        check(reminder(close.replace('aria-label="Close"', 'aria-label="Sign up"')))
+        check(reminder(close.replace('<svg ', '<svg style="display:none" ')))
+        check(reminder().replace('Never miss a post from', 'Confirm you are'))
+        check(reminder().replace('Sign up for Instagram to stay in the loop.', 'Verify your identity'))
+        check('<div role="dialog">' + close + '<span>Account confirmation</span></div>')
+        check(reminder('') + '<div role="dialog">' + close + '</div>')
+    finally:
+        page.set_viewport_size({'width':375,'height':812})
 
 def check_viewer_playback(page):
     """The app may need one muted play() after the choice reveals a paused video."""

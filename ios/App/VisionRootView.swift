@@ -86,6 +86,11 @@ struct VisionRootView: View {
     private var workspaceWithSheets: some View {
         workspace
         .task {
+            #if DEBUG
+            // Keep a hosted WebKit test's scene active and free of system
+            // permission alerts or a competing workspace load.
+            if NSClassFromString("XCTestCase") != nil { return }
+            #endif
             vision.navigateWorkspace = switchWorkspace
             vortex.navigateWorkspace = switchWorkspace
             updateRecoveryActivity()

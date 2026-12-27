@@ -21,6 +21,8 @@ PUBLIC_ERROR = 'Vortex could not retrieve this media with the available methods.
 PUBLIC_FAILURE_MESSAGES = {
     'verification_required': 'The media website requires verification from this server before downloading. Use an original file or another source.',
     'drm': 'A selected media stream is DRM-protected and could not be downloaded. Use an unprotected original file or another source.',
+    'instagram_browser': 'The server could not start its Instagram browser. Check Microsoft Edge and update the Vortex tools on the PC.',
+    'instagram_no_player': 'Instagram did not offer one complete video on the server. Open the post to check playback or use a fresh MP4 link.',
     'access_denied': 'The media website denied this server access to the download. Use an original file or another source.',
     'authentication': 'The media website requires sign-in for this request. Vortex downloads public media without source-account cookies.',
     'rate_limited': 'The media website is limiting requests. Wait a few minutes before trying again.',
@@ -194,6 +196,7 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
     from vortex_worker import DEFAULT_MAX_DURATION, DurationLimitError, WorkerError, emit
     directory = Path(request['directory']).resolve()
     selected = []
+    browser_missing = False
     # One missing/broken dependency must not prevent checking later engines.
     # These redacted reasons are logged internally, never shown as retry UI.
     for adapter in ADAPTERS if adapters is None else adapters:
@@ -201,6 +204,8 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
             if not adapter.compatible(request['input']):
                 continue
             if not adapter.configured(request):
+                if adapter.name == 'instagram-web':
+                    browser_missing = True
                 diagnostic(adapter.name, 'not_configured' if getattr(adapter, 'service', False) else 'missing_dependency', time.monotonic())
                 continue
             selected.append(adapter)
@@ -341,9 +346,11 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                     time.sleep(.05)
         # A public web choice can resolve a login-looking app promotion.
         # It cannot remedy a verification challenge, DRM, or a policy limit.
-        if fallback and not any(a.category in {'drm', 'verification_required', 'rate_limited',
-                                               'duration_limit', 'file_size_limit', 'resource_limit',
-                                               'disk_limit', 'memory_limit', 'event_limit'} for a in attempts):
+        if (fallback or browser_missing) and not any(
+                a.category in {'drm', 'verification_required', 'rate_limited', 'duration_limit', 'file_size_limit',
+                               'resource_limit', 'disk_limit', 'memory_limit', 'event_limit'} for a in attempts):
+            if browser_missing:
+                raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_browser'], category='instagram_browser')
             budget()
             emit(phase='Checking Instagram on the web…', progress=None)
             inspection_timeout = 60
@@ -358,6 +365,8 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                     time.sleep(.05)
                 if attempt.result:
                     return promote(attempt)
+                if attempt.category in ('missing_dependency', 'instagram_browser'):
+                    raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_browser'], category='instagram_browser')
         failed_downloads = [a for a in attempts if a.kind == 'download']
         failures = failed_downloads or attempts
         for category, message in (

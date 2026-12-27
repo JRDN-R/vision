@@ -1,6 +1,7 @@
 """Narrow input contract shared by the browser and the processor. No network."""
 import base64
 import json
+import math
 import re
 from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit
 
@@ -51,27 +52,48 @@ def meta_post(value):
 
 
 def media_url(value):
-    """Only intact, complete MP4 URLs. Never change signed fields or remove byte bounds."""
+    return media_details(value)[0]
+
+
+def media_details(value):
+    """Return the intact trusted URL and any required progressive mux duration."""
+    required_duration = None
+    saw_efg = False
     p = _https(value, 8192)
     if not p or not re.fullmatch(r'(?:[a-z0-9-]+\.)+(?:fbcdn\.net|cdninstagram\.com)', p.hostname):
-        return ''
+        return '', None
     path = unquote(p.path).lower()
     if (not path.endswith('.mp4') or re.search(r'(?:^|[/_.-])(?:dash|hls|manifest|init|(?:seg(?:ment)?|chunk|frag(?:ment)?)\d*)(?:[/_.-]|$)', path)):
-        return ''
+        return '', None
     for key, item in parse_qsl(p.query, keep_blank_values=True):
         key = key.lower().replace('_', '').replace('-', '')
         if key in ('bytestart', 'byteend', 'byterange', 'startbyte', 'endbyte', 'range', 'bytes',
                    'seg', 'segment', 'chunk', 'frag', 'fragment', 'dash', 'manifest'):
-            return ''
+            return '', None
         if key in ('tag', 'format', 'type', 'mime', 'quality') and re.search(r'dash|hls|audio|video[_-]?only', item, re.I):
-            return ''
+            return '', None
         if key == 'efg':
+            if saw_efg:
+                return '', None
+            saw_efg = True
             # A DASH track can have the same extension as a progressive file.
             try:
                 metadata = json.loads(base64.urlsafe_b64decode(item + '==='))
                 tag = str(metadata.get('vencode_tag', '')).lower()
-                if 'dash' in tag or 'hls' in tag:
-                    return ''
+                if 'hls' in tag:
+                    return '', None
+                if 'dash' in tag:
+                    # Instagram labels some progressive MP4s with the source
+                    # encode recipe. Accept only this exact mixed tag, and
+                    # require a whole, muxed file of the declared duration.
+                    if (not p.hostname.endswith('.cdninstagram.com') or required_duration is not None
+                            or not re.fullmatch(r'xpv_progressive\.instagram\.clips\.c[0-9]+\.[0-9]{2,4}\.dash_baseline_[0-9]+_v[0-9]+', tag)
+                            or not re.fullmatch('[1-9][0-9]{0,29}', str(metadata.get('xpv_asset_id')))):
+                        return '', None
+                    seconds = metadata.get('duration_s')
+                    if type(seconds) not in (float, int) or not 0 < seconds < 32 * 3600 or not math.isfinite(seconds):
+                        return '', None
+                    required_duration = seconds
             except (ValueError, TypeError, AttributeError, RecursionError):
                 pass
-    return value
+    return value, required_duration

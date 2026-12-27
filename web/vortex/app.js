@@ -1,4 +1,4 @@
-import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.6&rev=moises.1';
+import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.7&rev=moises.1';
 import '../mobile-menu-swipe.js?rev=swipe.1';
 
 const $ = id => document.getElementById(id);
@@ -188,7 +188,10 @@ function submitSource(pasted = false) {
   } else if (!pasted || safeURL(input)) void inspect(input);
 }
 async function offerPostHelp(input, message, prompt, lookup = false) {
-  const post = /saved browser|connected browser/i.test(message) ? vortexPost(input) : vortexRestrictedPost(input, message);
+  const original = vortexPost(input);
+  const playerFailure = original?.provider === 'Instagram' &&
+    /could not start its Instagram browser|did not offer one complete video|did not return a (?:downloadable stream|playable video)|no downloadable (?:public )?media was found|did not return this media/i.test(message);
+  const post = playerFailure || /saved browser|connected browser/i.test(message) ? original : vortexRestrictedPost(input, message);
   if (!post || !user()) return;
   $('postHelp').hidden = false;
   $('postHelp').textContent = post.provider + ' video options';
@@ -196,7 +199,7 @@ async function offerPostHelp(input, message, prompt, lookup = false) {
   const canPrompt = () => prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]');
   const needsLogin = /sign[ -]?in|signed[ -]in|log[ -]?in|private (?:account|post|video|media)|friends[ -]only|authentication required/i.test(message);
   if (canPrompt() && post.provider === 'Instagram' && typeof window.VisionNative?.checkInstagramPost === 'function' &&
-      !/verification|captcha|saved browser|connected browser|rate.limit|too many requests|protected|drm/i.test(message)) {
+      !/verification|captcha|saved browser|connected browser|rate.limit|limiting requests|too many requests|protected|drm|vision account|firebase|session could not be verified/i.test(message)) {
     // A failed download already belongs to the native manager. Only a
     // foreground inspection needs a new, local check. Never enqueue the
     // player's private URL or put it in the workspace.
@@ -498,7 +501,18 @@ async function inspect(input = $('sourceInput').value.trim(), {background = fals
     const job = await submitJob('inspect', input, quality, {searchPage});
     if (epoch !== accountEpoch() || generation !== state.lookupGeneration) return;
     rememberInspection(job.id, input); notice(); applyInspection(); renderJobs(); renderProcessing(); scheduleRefresh(500);
-  } catch (error) { if (epoch === accountEpoch() && generation === state.lookupGeneration) { finishQualityRefresh(false); if (append) searchFailure(error.message); else notice(error.message, true); scheduleRefresh(1000); } }
+  } catch (error) {
+    if (epoch === accountEpoch() && generation === state.lookupGeneration) {
+      finishQualityRefresh(false);
+      if (append) searchFailure(error.message);
+      else {
+        notice(error.message, true);
+        if (!background && input === $('sourceInput').value.trim() && vortexPost(input)?.provider === 'Instagram')
+          void offerPostHelp(input, error.message, true, true);
+      }
+      scheduleRefresh(1000);
+    }
+  }
   finally { if (epoch === accountEpoch() && generation === state.lookupGeneration) { state.pending = false; $('sourceSubmit').disabled = false; void flushDownloadQueue(); } }
 }
 function finishQualityRefresh(success = true) {
@@ -546,7 +560,13 @@ function applyInspection() {
     // search-only results have no selected media and require another lookup.
     if (job.media && safeURL(job.media.url)) selectMedia(job.media);
     else if (Array.isArray(job.results) && (job.results.length || state.appendSearch)) renderResults(job.results, job);
-    else { finishQualityRefresh(false); notice('No downloadable media was found for that input. Try another link.', true); }
+    else {
+      finishQualityRefresh(false);
+      const message = 'No downloadable media was found for that input. Try another link.';
+      notice(message, true);
+      if (state.inspectInput && !state.quietInspection && !state.appendSearch && input && vortexPost(input)?.provider === 'Instagram')
+        void offerPostHelp(input, message, true, true);
+    }
   } else if (job.status === 'error' || job.status === 'cancelled' || job.status === 'expired') {
     finishQualityRefresh(false);
     state.appliedInspect = receipt;

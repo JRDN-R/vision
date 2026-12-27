@@ -11,7 +11,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from vortex_meta import media_url, meta_post
+from vortex_meta import media_details, media_url, meta_post
 
 _HOME = {'facebook': 'https://www.facebook.com/', 'instagram': 'https://www.instagram.com/'}
 _AUTH = re.compile(r'^/(?:login|accounts|checkpoint|challenge|signup|recover|reg|auth|oauth|dialog|two_step_verification)(?:[./]|$)', re.I)
@@ -63,7 +63,7 @@ def _same_post(requested, current):
 
 def _matches_file(url, video_id, duration):
     # Public encoding descriptors are hints only. Never rewrite the signed address.
-    if not video_id or not media_url(url):
+    if not video_id or not url or media_details(url) != (url, None):
         return False
     try:
         tag = parse_qs(urlsplit(url).query)['efg'][0]
@@ -75,50 +75,140 @@ def _matches_file(url, video_id, duration):
         return False
 
 
-# Check only the optional app promotion on the already verified Instagram post.
-# Never click other links, dialog actions, or login/verification controls. A
-# single evaluation checks identity, visibility and hit-testing before acting.
-_CONTINUE_ON_WEB = r"""({page, attempted}) => {
-  if (location.href !== page || window !== top) return 'wait';
-  if (document.querySelector('input[type=password],input[autocomplete="one-time-code"],iframe[src*="captcha" i]'))
-    return 'login';
+# A mobile post may assign a complete file before autoplay, then recycle the
+# element. Keep only a brief, in-memory observation in the disposable tab.
+# Never use a background request, a poster or a suggestion as a substitute.
+_EARLY_VIDEO = r"""(() => {
+  if (window !== top || location.protocol !== 'https:' ||
+      !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname)) return;
+  let last;
+  const restricted = v => v.error || v.mediaKeys || v.webkitKeys || v.srcObject ||
+    /(?:^|\s)nodownload(?:\s|$)/i.test(v.getAttribute('controlslist') || '');
+  const source = v => v.currentSrc || (v.hasAttribute('src') ? v.src : '');
+  const players = () => Array.from(document.querySelectorAll('video')).filter(v => {
+    const b = v.getBoundingClientRect();
+    return v.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
+      Math.min(b.right,innerWidth) - Math.max(b.left,0) >= 120 &&
+      Math.min(b.bottom,innerHeight) - Math.max(b.top,0) >= 90;
+  });
+  function record() {
+    const list = players();
+    if (!list.length) return;
+    const v = list[0], src = source(v);
+    if (list.length !== 1 || restricted(v) || !src.startsWith('https://') || src.length > 8192) {
+      last = null;
+      return;
+    }
+    last = {v, src, link:v.closest('a[href]')?.href, page:location.href, time:performance.now()};
+  }
+  Object.defineProperty(window, '__vortexPublicVideo', {value: clear => {
+    if (clear) { last = null; return; }
+    record();
+    if (!last || performance.now() - last.time > 3000 || last.page !== location.href ||
+        restricted(last.v) || (last.v.isConnected && !players().includes(last.v))) return null;
+    const duration = last.v.duration;
+    return {src:last.src, link:last.link, duration:Number.isFinite(duration) && duration > 0 ? duration : null};
+  }});
+  for (const event of ['loadstart','loadedmetadata','playing']) document.addEventListener(event, record, true);
+  new MutationObserver(changes => {
+    if (changes.some(e => e.target.tagName === 'VIDEO' || e.addedNodes.length)) record();
+  }).observe(document, {subtree:true, childList:true, attributes:true, attributeFilter:['src']});
+})()"""
+
+# These are narrowly scoped opt-outs for public playback. Recheck the page
+# and hit target together. Never click a generic Close or Log in action.
+_CONTINUE_ON_WEB = r"""({page, attempted = []}) => {
+  if (location.href !== page || window !== top ||
+      !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname)) return 'wait';
   const text = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  for (const modal of document.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"]')) {
-    if (!modal.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+  const visible = el => {
+    if (el.closest('[hidden],[inert],[aria-hidden="true"]') ||
+        !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
+    const b = el.getBoundingClientRect();
+    return b.width && b.height && b.right > 0 && b.bottom > 0 && b.top < innerHeight && b.left < innerWidth;
+  };
+  const blocked = 'input[type=password],input[autocomplete="one-time-code"],iframe[src*="captcha" i]';
+  if (Array.from(document.querySelectorAll(blocked)).some(visible)) return 'login';
+  const dialog = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+  for (const modal of document.querySelectorAll(dialog)) {
+    if (!visible(modal)) continue;
     const message = text(modal.innerText);
-    if (/\b(log in to|sign in to|verification code|confirm your identity)\b/.test(message)) return 'login';
-    if (/\b(allow cookies|cookie consent)\b/.test(message)) return 'blocked';
+    if (/\b(log in to|sign in to|verification code|confirm your identity|this account is private)\b/.test(message)) return 'login';
+    if (/\b(allow cookies|cookie consent|cookie preferences)\b/.test(message)) return 'blocked';
   }
+  const post = url => /^\/(?!share\/)(?:[\w.]+\/)?(?:reels?|p|tv)\/([\w-]+)\/?$/.exec(url.pathname)?.[1];
+  const code = post(location);
+  if (!code) return 'wait';
+  const samePost = u => u.protocol === 'https:' && !u.username && !u.password && !u.port &&
+    /^(?:www\.|m\.)?instagram\.com$/.test(u.hostname) && post(u) === code && !u.searchParams.has('img_index');
+  for (const meta of document.querySelectorAll('meta[property="og:url"],link[rel="canonical"]')) {
+    if ((meta.content || meta.href) && !samePost(new URL(meta.content || meta.href, page))) return 'blocked';
+  }
+  const control = 'button,[role="button"],[role="link"],a[href],[tabindex="0"]';
+  const pick = (node, button, allowLink) => {
+    if (!button || button.form || button.closest('form,[form],[disabled],[aria-disabled="true"],[download]') ||
+        !visible(node) || !visible(button)) return false;
+    const link = node.closest('a') || button.closest('a');
+    if (link && (!allowLink || (link.target && link.target !== '_self') || !samePost(new URL(link.href, page)))) return false;
+    const b = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(b.left + b.width/2, b.top + b.height/2);
+    return hit && button.contains(hit) && (hit === button || !hit.closest(control) || hit.closest(control) === button);
+  };
+  const click = (choices, name) => {
+    if (choices.size !== 1 || attempted === true || (Array.isArray(attempted) && attempted.includes(name))) return 'wait';
+    window.__vortexPublicVideo?.(true);
+    choices.values().next().value.click();
+    return name;
+  };
+  const body = text(document.body?.innerText);
+  const promo = s => /\bnever miss a post from\s*@?[\w.]+/.test(s) &&
+    s.includes('sign up for instagram to stay in the loop');
+  if (promo(body)) {
+    const closers = new Set();
+    for (const icon of document.querySelectorAll('svg[aria-label],svg title,[aria-label="Close" i],button,[role="button"]')) {
+      if (text(icon.getAttribute('aria-label') || icon.textContent) !== 'close') continue;
+      const node = icon.closest('svg') || icon.querySelector('svg') || icon;
+      if (text(node.getAttribute('aria-label') || 'Close') !== 'close' ||
+          text(node.querySelector('title')?.textContent || 'Close') !== 'close') continue;
+      const button = node.closest('button,[role="button"]');
+      if (!button || !pick(node, button, false)) continue;
+      if (text(button.getAttribute('aria-label') || 'Close') !== 'close' ||
+          (text(button.innerText) && !/^(?:close|×|x)$/.test(text(button.innerText)))) continue;
+      // Never use a Close button in a different dialog, the feed or player.
+      const modal = button.closest(dialog);
+      if (modal) {
+        if (promo(text(modal.innerText))) closers.add(button);
+      } else if (!button.closest('article,nav,header,video')) {
+        for (let parent = button.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+          if (promo(text(parent.innerText)) && text(parent.innerText).includes('log in')) {
+            closers.add(button);
+            break;
+          }
+        }
+      }
+    }
+    return click(closers, 'close');
+  }
+  const banner = body.includes('watch this reel in the app') && body.includes('open instagram');
+  const choices = new Set();
   const label = 'continue on web';
-  const matches = Array.from(document.querySelectorAll('button,a[href],[role="button"],[role="link"]'))
-    .filter(el => {
-      if (el.form || el.closest('form,[form],[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"]') ||
-          el.matches(':disabled') || el.hasAttribute('download') ||
-          !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
-      const title = text(el.innerText), aria = text(el.getAttribute('aria-label'));
-      if ((title || aria) !== label || (aria && aria !== label)) return false;
-      const box = el.getBoundingClientRect();
-      if (!box.width || !box.height) return false;
-      const hit = document.elementFromPoint(box.left + box.width/2, box.top + box.height/2);
-      return hit && el.contains(hit);
-    });
-  if (!matches.length) return 'absent';
-  if (attempted || matches.length !== 1) return 'wait';
-  const button = matches[0], link = button.closest('a');
-  if (link) {
-    const dest = new URL(link.href, page);
-    if ((link.target && link.target !== '_self') || dest.origin !== location.origin || dest.searchParams.has('img_index') ||
-        dest.username || dest.password || dest.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, ''))
-      return 'wait';
+  for (const node of document.querySelectorAll(control + (banner ? ',span,div' : ''))) {
+    const aria = text(node.getAttribute('aria-label'));
+    if ((text(node.innerText) || aria) !== label || (aria && aria !== label)) continue;
+    // Some mobile layouts attach a delegated listener to a plain text span.
+    const button = node.closest(control) || (banner && !node.childElementCount && node);
+    if (!button || (text(button.innerText) || text(button.getAttribute('aria-label'))) !== label ||
+        text(button.getAttribute('aria-label') || label) !== label || !pick(node, button, true)) continue;
+    choices.add(button);
   }
-  button.click();
-  return 'clicked';
+  return choices.size ? click(choices, 'continue') : (banner ? 'wait' : 'absent');
 }"""
 
 # The post can have other videos preloaded. Require one visible, unrestricted player.
 # Play muted to permit ordinary inline playback.
 _PLAYER = """() => {
-  if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return {login:true};
+  if (Array.from(document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]'))
+      .some(el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}))) return {login:true};
   const visible = Array.from(document.querySelectorAll('video')).filter(v => {
     const b = v.getBoundingClientRect();
     return !v.error && v.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
@@ -137,7 +227,8 @@ _PLAYER = """() => {
   if (v.readyState < 2 || !v.videoWidth || !v.videoHeight ||
       !Number.isFinite(v.duration) || v.duration <= 0) return null;
   return {duration:v.duration, src:v.currentSrc, link:v.closest('a[href]')?.href,
-    canonical:document.querySelector('meta[property="og:url"]')?.content,
+    canonical:document.querySelector('meta[property="og:url"]')?.content ||
+      document.querySelector('link[rel="canonical"]')?.href,
     files:Array.from(document.querySelectorAll(
       'meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]'
     )).slice(0,12).map(m => m.content),
@@ -159,15 +250,24 @@ def _pick(player, post, observed):
                 (meta_post(link) and not _same_post(post, link))):
             raise RuntimeError('unavailable')
     src = player['src']
-    if media_url(src):
-        return src
+    candidate, required_mux_duration = media_details(src)
+    if candidate:
+        # Only a direct Instagram player can nominate a mixed-tag MP4.
+        # Never trust such a descriptor in previews or captured requests.
+        if required_mux_duration and (not requested or requested[0] != 'instagram'
+                                      or urlsplit(requested[1]).path.startswith('/share/')):
+            return ''
+        return candidate
     if not src.startswith('blob:'):
         return ''
-    candidates = {url for url in player['sources'] if media_url(url)}
+    candidates = {url for url in player['sources'] if url and media_details(url) == (url, None)}
     # On a fresh post page, accept only an exact canonical page match. A share
     # redirect or stale social preview must never identify another clip.
-    if not candidates and requested and meta_post(player.get('canonical')) == requested:
-        candidates = {url for url in player.get('files', []) if media_url(url)}
+    if (not candidates and requested and
+            (meta_post(player.get('canonical')) == requested or
+             (requested[0] == 'instagram' and not urlsplit(post).path.startswith('/share/')
+              and _same_post(post, player.get('canonical'))))):
+        candidates = {url for url in player.get('files', []) if url and media_details(url) == (url, None)}
     if not candidates:
         video_id = _identity(post)
         anchor = meta_post(player.get('link'))
@@ -178,6 +278,7 @@ def _pick(player, post, observed):
 
 
 def _play(page, provider, post, *, with_duration=False):
+    from playwright.sync_api import Error
     observed = set()
 
     def observe(response):
@@ -190,10 +291,13 @@ def _play(page, provider, post, *, with_duration=False):
             observed.add(response.url)
 
     page.on('response', observe)
-    page.goto(post, wait_until='domcontentloaded', timeout=18000)
-    deadline = time.monotonic() + 12
+    if with_duration and provider == 'instagram':
+        page.add_init_script(_EARLY_VIDEO)
+    page.goto(post, wait_until='domcontentloaded', timeout=10000 if with_duration else 18000)
+    started = time.monotonic()
+    deadline = started + (10 if with_duration else 12)
     pinned = None
-    attempted = False
+    attempted = []
     while time.monotonic() < deadline:
         current = page.url
         if _AUTH.match(urlsplit(current).path):
@@ -202,24 +306,38 @@ def _play(page, provider, post, *, with_duration=False):
             raise RuntimeError('unavailable')
         if '/share/' not in urlsplit(current).path and urlsplit(current).hostname != 'fb.watch':
             pinned = current
-        if provider == 'instagram' and pinned:
-            action = page.evaluate(_CONTINUE_ON_WEB, {'page': current, 'attempted': attempted})
-            if action == 'login':
-                raise RuntimeError('login')
-            if action == 'blocked':
-                raise RuntimeError('unavailable')
-            if action in ('clicked', 'wait'):
-                if action == 'clicked':
-                    attempted = True
+        try:
+            if provider == 'instagram':
+                # A share token is not a shortcode. Wait for a concrete
+                # permalink before activating any controls or trusting video.
+                if not pinned:
+                    page.wait_for_timeout(300)
+                    continue
+                action = page.evaluate(_CONTINUE_ON_WEB, {'page': current, 'attempted': attempted})
+                if action == 'login':
+                    raise RuntimeError('login')
+                if action == 'blocked':
+                    raise RuntimeError('unavailable')
+                if action in ('continue', 'close'):
+                    attempted.append(action)
                     observed.clear()
-                page.wait_for_timeout(350)
-                continue
-        player = page.evaluate(_PLAYER)
+                if action != 'absent' or (not attempted and time.monotonic() - started < 1):
+                    page.wait_for_timeout(300)
+                    continue
+            player = page.evaluate(_PLAYER)
+            if with_duration and provider == 'instagram' and not player:
+                player = page.evaluate('() => window.__vortexPublicVideo?.()')
+        except Error as exc:
+            # A click can replace the whole document, not just the modal.
+            if 'Execution context was destroyed' not in str(exc):
+                raise
+            page.wait_for_timeout(300)
+            continue
         result = _pick(player, current, observed)
         if result and page.url == current:
             return (result, player['duration']) if with_duration else result
         page.wait_for_timeout(350)
-    raise RuntimeError('unavailable')
+    raise RuntimeError('no_player')
 
 
 def _guard(context, page, provider):
@@ -265,9 +383,9 @@ def _instagram_upstream(authority):
 
 
 def public_instagram(playwright, post):
-    """One anonymous, sandboxed mobile tab. Never open a user profile here."""
+    """Anonymous mobile playback with one desktop check if no player appeared."""
     from vortex_egress import Handler, Server
-    if meta_post(post) != ('instagram', post) or urlsplit(post).path.startswith('/share/'):
+    if meta_post(post) != ('instagram', post):
         raise RuntimeError('unavailable')
 
     class InstagramHandler(Handler):
@@ -278,17 +396,31 @@ def public_instagram(playwright, post):
         thread = threading.Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
-            engine = playwright.chromium.launch(
-                channel=channel, headless=True, chromium_sandbox=True, timeout=8000,
-                proxy={'server': f'http://127.0.0.1:{relay.server_address[1]}', 'bypass': '<-loopback>'},
-                args=['--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND',
-                      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
             try:
-                context = engine.new_context(**playwright.devices['Pixel 5'], locale='en-US',
-                                             accept_downloads=False, service_workers='block')
-                page = context.new_page()
-                _guard(context, page, 'instagram')
-                return _play(page, 'instagram', post, with_duration=True)
+                engine = playwright.chromium.launch(
+                    channel=channel, headless=True, chromium_sandbox=True, timeout=8000,
+                    proxy={'server': f'http://127.0.0.1:{relay.server_address[1]}', 'bypass': '<-loopback>'},
+                    # Block Chromium DNS but permit the actual loopback relay
+                    # address. All web targets still go through CONNECT.
+                    args=['--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+                          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+            except Exception:
+                raise RuntimeError('browser_init') from None
+            try:
+                for layout in (playwright.devices['iPhone 13'], {'viewport': {'width': 1280, 'height': 900}}):
+                    context = engine.new_context(**layout, locale='en-US', accept_downloads=False, service_workers='block')
+                    try:
+                        page = context.new_page()
+                        _guard(context, page, 'instagram')
+                        return _play(page, 'instagram', post, with_duration=True)
+                    except RuntimeError as exc:
+                        # Explicit login, consent, restrictions and identity
+                        # failures are terminal. Only retry a missing player.
+                        if str(exc) != 'no_player':
+                            raise
+                    finally:
+                        context.close()
+                raise RuntimeError('no_player')
             finally:
                 engine.close()
         finally:

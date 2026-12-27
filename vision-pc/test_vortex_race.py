@@ -23,6 +23,24 @@ import vortex_worker as worker
 
 
 class URLTests(unittest.TestCase):
+    def test_instagram_share_redirects_keep_the_first_concrete_post_or_original(self):
+        share = 'https://www.instagram.com/share/reel/ShareToken/'
+        route = next(a for a in adapters.ADAPTERS if a.name == 'instagram-web')
+        self.assertTrue(route.compatible(share))
+        self.assertTrue(route.compatible('https://www.instagram.com/share/Token/'))
+        self.assertIsNone(adapters.instagram_shortcode(share))
+        for target, expected in [('/accounts/login/?next=redacted', share),
+                                 ('/reel/Example12/?igsh=track', 'https://www.instagram.com/reel/Example12/')]:
+            class Response:
+                status_code = 302
+                headers = {'Location': target}
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+            with patch.object(network, 'resolve_public'), patch('requests.Session') as session:
+                session.return_value.get.return_value = Response()
+                self.assertEqual(urls.resolve_shared_url(share), expected)
+                self.assertEqual(session.return_value.get.call_count, 1)
+
     def test_provider_urls_and_idempotence(self):
         cases = {
             'youtu.be/abcdefghijk?t=30&utm_source=share': 'https://www.youtube.com/watch?v=abcdefghijk&t=30',
@@ -203,6 +221,16 @@ class RaceTests(unittest.TestCase):
             with self.assertRaises(worker.WorkerError) as error:
                 self.run_race({'native': {kind + 'Category': 'drm'}, 'instagram-web': {}}, kind=kind, input=post)
             self.assertEqual(error.exception.category, 'drm')
+
+    def test_missing_instagram_browser_does_not_look_like_a_login_failure(self):
+        post = 'https://www.instagram.com/reel/Example12/'
+        for reason in ('missing_dependency', 'instagram_browser', 'instagram_no_player'):
+            with self.assertRaises(worker.WorkerError) as failure:
+                self.run_race({'native': {'inspectCategory': 'authentication'},
+                               'instagram-web': {'inspectCategory': reason}}, kind='inspect', input=post)
+            expected = 'instagram_browser' if reason == 'missing_dependency' else reason
+            self.assertEqual(failure.exception.category, expected)
+            self.assertNotIn('secret', str(failure.exception))
 
     def test_concurrent_execution_fastest_success_single_artifact_no_engine_leak(self):
         started = time.monotonic()

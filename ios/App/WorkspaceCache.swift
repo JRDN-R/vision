@@ -51,7 +51,7 @@ actor WorkspaceCache {
     func workspace(vortex: Bool) -> Data? {
         let data = cached(vortex: vortex)
         guard vortex, let bundled = Bundle.main.url(forResource: "offline", withExtension: "html") else { return data }
-        let marker = Data(#"<meta name="vortex-native-recovery" content="1">"#.utf8)
+        let marker = Data(#"<meta name="vortex-native-recovery" content="2">"#.utf8)
         if data?.prefix(4096).range(of: marker) != nil { return data }
         return (try? Data(contentsOf: bundled)) ?? data
     }

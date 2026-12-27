@@ -14,7 +14,8 @@ struct MetaPost: Identifiable {
     // component of an arbitrary redirect. A share token isn't a shortcode.
     func matchesInstagramPost(_ page: URL?) -> Bool {
         guard provider == "Instagram", let page, let host = Self.browserHost(page),
-              Self.instagram.contains(host) else { return false }
+              Self.instagram.contains(host),
+              URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "img_index" }) != true else { return false }
         func identity(_ value: URL) -> String? {
             let path = value.path
             guard path.range(of: #"^/(?:accounts|challenge|checkpoint|consent|login|signup|auth|oauth|reg)(?:[./]|$)"#,
@@ -25,6 +26,13 @@ struct MetaPost: Identifiable {
         }
         guard let requested = identity(url) else { return false }
         return requested == identity(page)
+    }
+
+    func resolvedInstagramShare(_ destination: URL?) -> MetaPost? {
+        guard provider == "Instagram", url.path.hasPrefix("/share/"),
+              let destination, let resolved = MetaPost(destination.absoluteString, uid: uid),
+              !resolved.url.path.hasPrefix("/share/"), resolved.matchesInstagramPost(destination) else { return nil }
+        return resolved
     }
 
     static func browserHost(_ url: URL?) -> String? {

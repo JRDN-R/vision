@@ -1090,14 +1090,22 @@ def browser_artifact(request, url, duration=None):
     """Consume a short-lived media address without handing it to other extractors."""
     import requests
     from vortex_adapters import copy_stream, finish_artifact
-    from vortex_meta import media_url, meta_post
+    from vortex_meta import media_details, meta_post
 
     post = meta_post(request.get('input'))
+    validated, required_mux_duration = media_details(url)
     if (request.get('kind') not in ('inspect', 'download')
-            or not post or post[1] != request['input'] or not url or media_url(url) != url):
+            or not post or post[1] != request['input'] or not url or validated != url
+            or (required_mux_duration and post[0] != 'instagram')):
         raise WorkerError('Invalid browser video.')
     if duration and duration >= int(request.get('maxDuration', DEFAULT_MAX_DURATION)):
         raise DurationLimitError(request.get('maxDuration', DEFAULT_MAX_DURATION))
+    if required_mux_duration:
+        if duration and abs(duration - required_mux_duration) > max(1, required_mux_duration * 0.02):
+            raise WorkerError('The media duration could not be verified.', category='invalid_media')
+        duration = required_mux_duration
+        if duration >= int(request.get('maxDuration', DEFAULT_MAX_DURATION)):
+            raise DurationLimitError(request.get('maxDuration', DEFAULT_MAX_DURATION))
 
     artifact = Path(request['directory']) / 'source.mp4'
     limit = int(request['maxBytes'])
@@ -1123,7 +1131,7 @@ def browser_artifact(request, url, duration=None):
     provider = post[0].capitalize()
     media = dict(title=provider + ' video', url=post[1], source=provider,
                  mediaType='video', quality=request['quality'], ext='mp4', duration=duration)
-    return finish_artifact(artifact, media, request)
+    return finish_artifact(artifact, media, request, required_mux_duration=required_mux_duration)
 
 
 def run_profile_media(request, url):

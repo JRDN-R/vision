@@ -1,4 +1,5 @@
 """Offline profile worker tests. Only the transfer is mocked for the MP4 test."""
+import base64
 import io
 import json
 from pathlib import Path
@@ -77,6 +78,45 @@ class ProfileWorkerTests(unittest.TestCase):
         self.assertEqual(self.invoke(), 1)
         self.session.get.side_effect = RuntimeError('failure fetching ' + CDN)
         self.assertEqual(self.invoke(), 1)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_progressive_instagram_requires_two_full_tracks_before_export(self):
+        def signed(seconds):
+            metadata = dict(vencode_tag='xpv_progressive.INSTAGRAM.CLIPS.C3.720.dash_baseline_1_v1',
+                            duration_s=seconds, xpv_asset_id=42)
+            return ('https://scontent.cdninstagram.com/clip.mp4?oh=signed%2Fexample&efg=' +
+                    base64.urlsafe_b64encode(json.dumps(metadata).encode()).decode())
+        request = dict(self.request, input='https://www.instagram.com/reel/Example12/', profileMedia=False)
+        with self.assertRaises(worker.WorkerError):
+            worker.browser_artifact(self.request, signed(1))
+        with self.assertRaises(worker.WorkerError):
+            worker.browser_artifact(request, signed(1), 12)
+        self.session.get.assert_not_called()
+        self.response.status_code = 200
+        for audio, expected, ok in [(0, 1, False), (0.25, 1, False), (1, 12, False), (1, 1, True)]:
+            with self.subTest(audio=audio, expected=expected), tempfile.TemporaryDirectory() as directory:
+                request['directory'] = directory
+                fixture = Path(directory) / 'fixture.mp4'
+                command = [request['ffmpeg'], '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=12']
+                if audio:
+                    command.extend(['-f', 'lavfi', '-t', str(audio), '-i', 'anullsrc=r=44100:cl=stereo'])
+                subprocess.run(command + ['-t', '1', '-c:v', 'libx264', '-c:a', 'aac', str(fixture)],
+                               check=True, timeout=60)
+                data = fixture.read_bytes()
+                self.response.headers = {'Content-Length': str(len(data)), 'Content-Type': 'video/mp4'}
+                self.response.iter_content.return_value = [data]
+                if not ok:
+                    with patch.object(worker, 'export_media') as export, self.assertRaises(worker.WorkerError):
+                        worker.browser_artifact(request, signed(expected))
+                    export.assert_not_called()
+                else:
+                    result = worker.verify_result(worker.browser_artifact(request, signed(expected)), request)
+                    self.assertEqual(result['media']['url'], request['input'])
+                    self.assertEqual(result['media']['acodec'], 'aac')
+                    self.assertEqual(result['media']['vcodec'], 'h264')
+                    self.assertNotIn('cdninstagram.com', json.dumps(result))
+                self.assertEqual(self.session.get.call_args.args[0], signed(expected))
+        self.assertNotIn('cdninstagram.com', self.events.getvalue())
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
     def test_full_range_inspect_then_download_retains_only_post(self):

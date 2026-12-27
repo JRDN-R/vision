@@ -13,6 +13,8 @@ POST = 'https://www.facebook.com/watch/?v=205'
 FILE = 'https://video.example.fbcdn.net/video.mp4?oh=opaque%2Fexample%3D&oe=FFFFFFFF'
 REEL = 'https://www.instagram.com/reel/AbC-12/'
 VIDEO = 'https://scontent.cdninstagram.com/v/clip.mp4?oh=test%2Fonly&oe=FFFFFFFF'
+SHARE = 'https://www.instagram.com/share/reel/ShareToken/'
+MIXED = 'xpv_progressive.INSTAGRAM.CLIPS.C3.720.dash_baseline_1_v1'
 
 
 def fixture(video_id=205, duration=19, encoding='xpv_progressive.FACEBOOK.sd'):
@@ -21,8 +23,50 @@ def fixture(video_id=205, duration=19, encoding='xpv_progressive.FACEBOOK.sd'):
 
 
 class ProfileBrowserTests(unittest.TestCase):
+    def test_mixed_progressive_encoding_requires_direct_instagram_player(self):
+        def url(**details):
+            return fixture(encoding=MIXED, **details).replace(FILE, VIDEO)
+        mixed = url()
+        self.assertEqual(browser.media_details(mixed), (mixed, 19))
+        self.assertEqual(browser._pick({'src': mixed, 'canonical': REEL}, REEL, set()), mixed)
+        for post in [POST, SHARE]:
+            self.assertEqual(browser._pick({'src': mixed}, post, set()), '')
+        blob = dict(src='blob:local', sources=[mixed], files=[mixed], canonical=REEL, duration=19)
+        self.assertEqual(browser._pick(blob, REEL, {mixed}), '')
+        self.assertFalse(browser._matches_file(mixed, '205', 19))
+        for bad in [fixture(encoding=MIXED), url(video_id=None), url(duration=0),
+                    url(duration=True), url(duration='19'), url(duration=32*3600),
+                    mixed + '&byteStart=0', mixed + '&fragment=4', mixed + '&efg=bad',
+                    mixed.replace('/clip.mp4', '/dash/clip.mp4'),
+                    mixed.replace('cdninstagram.com', 'fbcdn.net')]:
+            self.assertEqual(browser.media_details(bad), ('', None))
+        for tag in ['dash', 'xpv_dash.INSTAGRAM.CLIPS.C3.720.dash_baseline_1_v1',
+                    MIXED + '.video_only', MIXED.replace('dash', 'hls'), MIXED + '_segment']:
+            self.assertEqual(browser.media_url(fixture(encoding=tag).replace(FILE, VIDEO)), '')
+
+    @unittest.skipUnless(os.environ.get('VORTEX_TEST_CHROMIUM'), 'set VORTEX_TEST_CHROMIUM to run Playwright')
+    def test_public_browser_reaches_the_guarded_relay_without_external_dns(self):
+        # page.route() fixtures alone cannot detect a browser that never
+        # reaches the relay. Deny every CONNECT and check the actual handshake.
+        from playwright.sync_api import Error, sync_playwright
+        host = 'vortex-check.invalid'
+        seen = []
+        def deny(authority):
+            seen.append(authority)
+            raise ValueError('offline')
+        def probe(page, *_args, **_kwargs):
+            with self.assertRaises(Error):
+                page.goto('https://' + host + '/', timeout=3000)
+        with sync_playwright() as pw, patch.object(browser, '_play', probe), \
+                patch.object(browser, '_instagram_upstream', deny), \
+                patch.object(browser, '_allowed', side_effect=lambda url, *_a: url == 'https://' + host + '/'):
+            browser.public_instagram(pw, REEL)
+        self.assertIn(host + ':443', seen)
+
     def test_instagram_navigation_and_public_browser_egress(self):
         self.assertTrue(browser._same_post(REEL, 'https://m.instagram.com/owner/p/AbC-12'))
+        self.assertEqual(browser._pick({'src': 'blob:local', 'sources': [], 'files': [VIDEO],
+                                        'canonical': 'https://www.instagram.com/owner/p/AbC-12/'}, REEL, set()), VIDEO)
         for other in ('https://www.instagram.com/reel/aBc-12/', REEL + '?img_index=2',
                       'https://www.instagram.com/share/reel/AbC-12/', POST):
             self.assertFalse(browser._same_post(REEL, other))
@@ -91,13 +135,114 @@ class ProfileBrowserTests(unittest.TestCase):
                            '<input type="password"><button>Continue on web</button>',
                            '<input autocomplete="one-time-code"><button>Continue on web</button>'):
                 page.evaluate('(markup) => { document.body.innerHTML=markup }', markup)
-                self.assertNotEqual(page.evaluate(browser._CONTINUE_ON_WEB,
-                                                  {'page': page.url, 'attempted': False}), 'clicked', markup)
+                self.assertIn(page.evaluate(browser._CONTINUE_ON_WEB, {'page': page.url}),
+                              ('absent', 'wait', 'login', 'blocked'), markup)
+            page.evaluate("""() => { document.body.innerHTML =
+              '<header><span onclick="window.mobile = true">Continue on web</span></header>' +
+              '<p>Watch this reel in the app</p><button>Open Instagram</button>' }""")
+            self.assertEqual(page.evaluate(browser._CONTINUE_ON_WEB, {'page': page.url}), 'continue')
+            self.assertTrue(page.evaluate('window.mobile'))
             return result
 
         with sync_playwright() as pw, patch.object(browser, '_play', playback), \
                 patch('vortex_egress.connect_public', side_effect=ValueError('offline')):
             self.assertEqual(browser.public_instagram(pw, REEL), (VIDEO, 10.25))
+
+    @unittest.skipUnless(os.environ.get('VORTEX_TEST_CHROMIUM'), 'set VORTEX_TEST_CHROMIUM to run Playwright')
+    def test_public_mobile_continue_navigation_catches_brief_paused_video(self):
+        from playwright.sync_api import sync_playwright
+        original = browser._play
+        def playback(page, provider, post, **options):
+            first = """<header><a role="link" href="?l=sample"><span>Continue on web</span></a></header>
+                       <p>Watch this reel in the app</p><button>Open Instagram</button><button>Sign up</button>"""
+            second = """<video style="width:320px;height:420px"></video>
+                <script>
+                const video = document.querySelector('video');
+                Object.defineProperty(video, 'currentSrc', {value: '""" + VIDEO + """'});
+                video.dispatchEvent(new Event('loadstart'));
+                setTimeout(() => video.remove(), 100);
+                </script>"""
+            def serve(route):
+                if route.request.url in (REEL, REEL + '?l=sample'):
+                    route.fulfill(content_type='text/html', body=first if route.request.url == REEL else second)
+                else:
+                    route.abort()
+            page.route('**/*', serve)
+            self.assertTrue(page.evaluate('navigator.userAgent.includes("iPhone")'))
+            result = original(page, provider, post, **options)
+            self.assertEqual(page.url, REEL + '?l=sample')
+            return result
+        with sync_playwright() as pw, patch.object(browser, '_play', playback), \
+                patch('vortex_egress.connect_public', side_effect=ValueError('offline')):
+            self.assertEqual(browser.public_instagram(pw, REEL), (VIDEO, None))
+
+    @unittest.skipUnless(os.environ.get('VORTEX_TEST_CHROMIUM'), 'set VORTEX_TEST_CHROMIUM to run Playwright')
+    def test_offline_desktop_signup_overlay_after_mobile_has_no_player(self):
+        from playwright.sync_api import sync_playwright
+        original = browser._play
+        layouts = []
+        close = """<div role="button" tabindex="0" onclick="dismiss()"><div>
+          <svg aria-label="Close" role="img" width="18" height="18">
+            <title>Close</title><polyline points="0,0 18,18"></polyline>
+            <line x1="18" y1="0" x2="0" y2="18"></line>
+          </svg></div></div>"""
+        prompt = """<div>Never miss a post from <b>example</b></div>
+                    <div>Sign up for Instagram to stay in the loop.</div>
+                    <button onclick="wrong()">Sign up</button><button onclick="wrong()">Log in</button>"""
+        html = """
+          <link rel="canonical" href="https://www.instagram.com/creator/reel/AbC-12/">
+          <input type="password" style="display:none">
+          <script>
+          window.bad = 0; window.dismissed = 0;
+          function wrong(){window.bad++}
+          function dismiss(){
+            window.dismissed++;
+            setTimeout(() => {
+              document.body.innerHTML='<video style="width:300px;height:420px"></video>';
+              const video=document.querySelector('video');
+              for (const [k,v] of Object.entries({readyState:4,videoWidth:720,videoHeight:1280,
+                   duration:10.25,played:{length:1},currentSrc:'""" + VIDEO + """'}))
+                Object.defineProperty(video,k,{value:v});
+            }, 400);
+          }
+          setTimeout(() => document.body.innerHTML = """ + json.dumps(
+              '<section role="dialog">' + prompt + close + '</section>') + """, 700);
+          </script><body></body>"""
+
+        def playback(page, provider, post, **options):
+            layouts.append(page.evaluate('navigator.userAgent.includes("Mobile")'))
+            if layouts[-1]:
+                raise RuntimeError('no_player')
+            def serve(route):
+                if route.request.url == SHARE:
+                    return route.fulfill(content_type='text/html',
+                                         body='<script>location.replace("/reel/AbC-12/")</script>')
+                if route.request.url == REEL:
+                    return route.fulfill(body=html, content_type='text/html')
+                route.abort()
+            page.route('**/*', serve)
+            result = original(page, provider, post, **options)
+            self.assertEqual(page.evaluate('[window.dismissed,window.bad]'), [1, 0])
+            for markup in (close, '<article>' + prompt + '</article>' + close,
+                           '<div>' + prompt + close + close + '</div>',
+                           '<div>' + prompt + close.replace('aria-label="Close"', 'aria-label="Sign up"') + '</div>',
+                           '<div>' + prompt + '<input type="password">' + close + '</div>',
+                           '<div>' + prompt + '<form>' + close + '</form></div>',
+                           '<div>' + prompt + close.replace('tabindex="0"', 'hidden') + '</div>',
+                           '<div>' + prompt + close.replace('tabindex="0"', 'aria-disabled="true"') + '</div>'):
+                page.evaluate('(html) => {document.body.innerHTML=html}', markup)
+                self.assertIn(page.evaluate(browser._CONTINUE_ON_WEB, {'page': page.url}),
+                              ('absent', 'wait', 'login', 'blocked'), markup)
+            page.evaluate('(html) => {document.body.innerHTML=html}', '<div>' + prompt + close + '</div>')
+            self.assertEqual(page.evaluate(browser._CONTINUE_ON_WEB, {'page': page.url}), 'close')
+            self.assertEqual(page.evaluate(browser._CONTINUE_ON_WEB, {'page': page.url, 'attempted':['close']}), 'wait')
+            self.assertEqual(page.evaluate('[window.dismissed,window.bad]'), [2, 0])
+            return result
+
+        with sync_playwright() as pw, patch.object(browser, '_play', playback), \
+                patch('vortex_egress.connect_public', side_effect=ValueError('offline')):
+            self.assertEqual(browser.public_instagram(pw, SHARE), (VIDEO, 10.25))
+            self.assertEqual(layouts, [True, False])
 
     def test_network_and_navigation_rules(self):
         self.assertTrue(browser._allowed(FILE, 'facebook'))

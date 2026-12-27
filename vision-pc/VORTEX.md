@@ -40,14 +40,23 @@ not need its engines or Docker services reinstalled. The updater includes
 
 ## Instagram playback recovery
 
-Vortex 1.0.6 adds a background check for Instagram's **Continue on web** prompt.
-When ordinary public lookup or download fails, the same job can open the
-requested post in a temporary mobile browser on the PC. It selects that exact
-visible option once, waits for a single playable video on the same post,
-then checks the complete MP4 with the usual size, duration and decoding rules.
-The browser closes after the check. It has no access to paired profiles.
-Login and verification screens still require the user. Vortex leaves **Open
-Instagram**, sign-up, consent and other buttons alone.
+Vortex 1.0.7 checks Instagram's mobile and desktop layouts in the background
+after ordinary public retrieval fails. It opens the requested post in a
+temporary mobile browser on the PC and selects **Continue on web** if
+available. It checks an early video source even when autoplay pauses or
+the player disappears. If no video is found, it tries the desktop layout
+once. It can dismiss the optional **Never miss a post** sign-up promotion
+using that prompt's own visible **Close** control.
+
+The browser follows Instagram share links to a concrete post and keeps
+the same shortcode. It closes after the check and does not use a saved
+profile. The processor still needs one complete MP4 and checks its size,
+duration and decoding. Some complete Instagram files include a DASH
+encoding label. Vortex checks that the public player supplied the file
+directly and that both the audio and video tracks span its stated duration.
+A segmented-only player can still fail. Login,
+verification, consent and access restrictions stop the check. Vortex
+leaves **Open Instagram**, sign-up and other controls alone.
 
 For public posts, update the [Windows processor and Vortex tools](#activate-on-fupcj-server)
 with Edge installed. The tools include Playwright. No Instagram login or
@@ -55,7 +64,7 @@ pairing is required. The website alone cannot operate another site's page.
 
 If you already use a saved Instagram browser, update the helper separately in
 regular PowerShell under the paired Windows user. This keeps the existing
-pairing and lets the helper recognize the same prompt.
+pairing and lets the helper recognize both optional prompts.
 
 ```powershell
 $Connect = Join-Path $env:TEMP 'Connect-Vortex.ps1'
@@ -140,6 +149,13 @@ for a direct file. **Share → Vortex** is a separate extension that requires
 an active [Vision iPhone app](../ios/README.md#private-facebook-videos-and-instagram-reels).
 
 ## Version
+
+Vortex 1.0.7 fixes the browser's connection to the local safety proxy,
+recognizes complete Instagram MP4 files with mixed encoding labels, and
+handles the optional desktop sign-up prompt and delayed mobile playback.
+If the PC reports that its browser
+could not start, verify that Edge is installed for all users and refresh
+the Vortex tools on that PC.
 
 Vortex 1.0.5 adds the optional paired browser and local saving for direct
 Meta file links. The existing Instagram worker adapter remains available for

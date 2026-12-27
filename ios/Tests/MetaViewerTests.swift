@@ -1,8 +1,119 @@
 import XCTest
 import WebKit
+import UIKit
 @testable import Vision
 
+/// Hosted tests must give WebKit a visible viewport. A zero-sized or detached
+/// view can pause the document before the JavaScript bridge runs on a cold boot.
+@MainActor
+func mountTestBrowser(_ web: WKWebView) async throws {
+    let deadline = Date().addingTimeInterval(15)
+    repeat {
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            guard let window = scene.keyWindow, !window.isHidden, !window.bounds.isEmpty else { continue }
+            web.frame = window.bounds.inset(by: window.safeAreaInsets)
+            window.addSubview(web)
+            web.layoutIfNeeded()
+            return
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    } while Date() < deadline
+    throw NSError(domain: "VisionWebKitTests", code: 1,
+                  userInfo: [NSLocalizedDescriptionKey: "WebKit test host did not present an iPhone window."])
+}
+
 final class MetaViewerTests: XCTestCase {
+    @MainActor
+    func testInstagramHeaderInPrivateAndAutomaticViewer() async throws {
+        let prompt = """
+        <header style="display:flex;justify-content:space-between;padding:12px">
+          <strong>Instagram</strong><span id="exit" dir="auto">Continue&nbsp;on web</span>
+        </header>
+        <p style="margin-top:120px">Watch this reel in the app</p>
+        <button>Open Instagram</button><button>Sign up</button>
+        """
+        for automatic in [false, true] {
+            try await checkInstagramViewer(prompt: prompt, automatic: automatic)
+        }
+    }
+
+    @MainActor
+    func testInstagramSignupReminderInAutomaticViewer() async throws {
+        try await checkInstagramViewer(prompt: """
+        <div style="position:fixed;inset:12% 8%;background:white;padding:20px">
+          <div role="button" tabindex="0" id="exit" style="position:absolute;right:12px;top:12px">
+            <div><svg aria-label="Close" role="img" width="18" height="18" viewBox="0 0 24 24">
+              <title>Close</title><polyline points="3,3 12,12 21,21" stroke="black"/>
+              <line x1="3" y1="21" x2="21" y2="3" stroke="black"/>
+            </svg></div>
+          </div>
+          <h2>Never miss a post from samplecoffee</h2>
+          <p>Sign up for Instagram to stay in the loop.</p>
+          <button>Sign up</button><button>Log in</button>
+        </div>
+        """, automatic: true)
+    }
+
+    @MainActor
+    private func checkInstagramViewer(prompt: String, automatic: Bool) async throws {
+        let post = try XCTUnwrap(MetaPost("https://www.instagram.com/reel/Ab_12/", uid: "alice"))
+        let model = MetaViewerModel(post: post, automatic: automatic, currentUID: { "alice" })
+        let web = model.browser
+        XCTAssertTrue(web.customUserAgent?.contains(" Mobile/15E148 Safari/") == true)
+        defer { model.close(); web.removeFromSuperview() }
+        try await mountTestBrowser(web)
+        let html = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+        <body><input type="password" hidden><div id="prompt">\(prompt)</div>
+        <script>
+          document.body.dataset.clicks = '';
+          document.addEventListener('click', event => {
+            document.body.dataset.clicks += event.target.closest('#exit') ? 'exit' : 'wrong';
+            if (!event.target.closest('#exit')) return;
+            document.getElementById('prompt').remove();
+            const video = document.createElement('video');
+            video.style.cssText = 'display:block;width:180px;height:240px';
+            document.body.append(video);
+          });
+        </script></body>
+        """
+        // Exercise the model's real navigation delegate and polling loop without
+        // loading Instagram. The page and isolated world share DOM attributes.
+        web.loadSimulatedRequest(URLRequest(url: post.url), responseHTML: html)
+        let deadline = Date().addingTimeInterval(30)
+        var clicked = ""
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            guard !web.isLoading, web.url == post.url else { continue }
+            await model.poll()
+            clicked = try await web.evaluateJavaScript("document.body.dataset.clicks || ''") as? String ?? ""
+        } while clicked.isEmpty && Date() < deadline
+        XCTAssertEqual(clicked, "exit", "automatic=\(automatic), status=\(model.status), error=\(model.error ?? "none")")
+        guard clicked == "exit" else { return }
+
+        // Override media metadata only in the same isolated world as the probe.
+        // No player src is assigned and no file, network or Photos API is used.
+        _ = try await web.evaluateJavaScript("""
+        (() => {
+          const video = window.fixtureVideo = document.querySelector('video');
+          for (const [key, value] of Object.entries({readyState:4, videoWidth:720, videoHeight:1280,
+              paused:false, duration:10, currentSrc:'https://scontent.cdninstagram.com/fixture.mp4'}))
+            Object.defineProperty(video, key, {value});
+          return true;
+        })()
+        """, in: nil, contentWorld: .defaultClient)
+        for _ in 0..<20 {
+            await model.poll()
+            if model.video != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(model.video?.url.absoluteString, "https://scontent.cdninstagram.com/fixture.mp4")
+        XCTAssertEqual(model.video?.duration, 10)
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.export)
+    }
+
     @MainActor
     func testInstagramCheckStaysOnSamePostAndRequiresActiveDownloadIntent() throws {
         let url = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/Ab_12/?igsh=secret"))
@@ -19,6 +130,12 @@ final class MetaViewerTests: XCTestCase {
         }
         XCTAssertNil(InstagramRecovery.candidate(record, uid: "bob"))
         XCTAssertNil(MetaPost("https://instagram.com/p/Ab_12/?img_index=3", uid: "alice"))
+        for error in ["Instagram did not offer one complete video on the server.",
+                      "The server could not start its Instagram browser.",
+                      "Instagram did not return a downloadable stream to FUPCJ Server."] {
+            record.lastError = error
+            XCTAssertNotNil(InstagramRecovery.candidate(record, uid: "alice"))
+        }
         record.mode = .audio
         XCTAssertNil(InstagramRecovery.candidate(record, uid: "alice"))
         record.mode = .video
@@ -28,6 +145,19 @@ final class MetaViewerTests: XCTestCase {
         for failure in ["The source requires verification.", "DRM-protected, sign in.", "Rate limit", "Disk full.", "Sign in to your Vision account."] {
             record.lastError = failure
             XCTAssertNil(InstagramRecovery.candidate(record, uid: "alice"))
+        }
+    }
+
+    func testShareResolutionPinsOneInstagramPermalink() throws {
+        let share = try XCTUnwrap(MetaPost("https://www.instagram.com/share/reel/link/", uid: "alice"))
+        let reel = try XCTUnwrap(share.resolvedInstagramShare(URL(string: "https://www.instagram.com/reel/ABC_9/")))
+        XCTAssertTrue(reel.matchesInstagramPost(URL(string: "https://www.instagram.com/reel/ABC_9/?l=1")))
+        XCTAssertTrue(reel.matchesInstagramPost(URL(string: "https://www.instagram.com/author/reel/ABC_9/")))
+        XCTAssertNil(reel.resolvedInstagramShare(URL(string: "https://www.instagram.com/reel/OTHER/")))
+        for value in ["https://www.instagram.com/share/reel/other/", "https://www.instagram.com/accounts/login/",
+                      "https://www.instagram.com/p/ABC_9/?img_index=3", "https://www.facebook.com/reel/ABC_9/",
+                      "https://instagram.com.invalid/reel/ABC_9/"] {
+            XCTAssertNil(share.resolvedInstagramShare(URL(string: value)))
         }
     }
 
@@ -137,6 +267,7 @@ final class MetaViewerTests: XCTestCase {
     func testIsolatedViewerHasNoWorkspaceScriptsOrPersistentLogin() throws {
         let post = try XCTUnwrap(MetaPost("https://www.facebook.com/reel/234/", uid: "alice"))
         let model = MetaViewerModel(post: post)
+        XCTAssertNil(model.browser.customUserAgent)
         XCTAssertFalse(model.browser.configuration.websiteDataStore.isPersistent)
         XCTAssertTrue(model.browser.configuration.userContentController.userScripts.isEmpty)
         XCTAssertFalse(model.browser === VisionWebModel().webView)

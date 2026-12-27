@@ -1,38 +1,82 @@
 // Evaluated in WebKit's isolated world. Only the current visible player can
 // supply a file. Never retain a previous result across navigations or reels.
 enum MetaPlayback {
-    // In Safari this expression is also embedded by generate_project.py.
-    // Returning true consumes the one click allowed for this post.
+    // Instagram uses both a mobile web choice and a dismissible signup
+    // invitation. Inspect the visible control, not the generated CSS classes.
     static let continueOnWeb = #"""
     (() => {
       if (window.top !== window || document.hidden || location.protocol !== 'https:' ||
           location.port || location.username || location.password ||
           !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname) ||
           !/^\/(?:(?:[\w.]+\/)?(?:reels?|p|tv)|share(?:\/reel)?)\/[\w-]+\/?$/.test(location.pathname) ||
-          /^\/(?:login|accounts|checkpoint|challenge|signup|consent|auth|oauth|reg)(?:[./]|$)/i.test(location.pathname)) return false;
-      if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return false;
-      const normalize = text => (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      const choices = Array.from(document.querySelectorAll('button,a,[role="button"],[role="link"]')).filter(el => {
-        if (el.form || el.closest('form,[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
-            el.matches(':disabled') || el.hasAttribute('download')) return false;
-        const label = normalize(el.innerText || el.textContent);
+          /^\/(?:login|accounts|checkpoint|challenge|signup|consent|auth|oauth|reg)(?:[./]|$)/i.test(location.pathname) ||
+          new URL(location.href).searchParams.has('img_index') || !document.body) return false;
+      const normalize = text => (text || '').replace(/[\u200b-\u200f\ufeff]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const shown = el => {
+        if (!el || el.closest('[hidden],[inert],[aria-hidden="true"]') ||
+            (el.checkVisibility && !el.checkVisibility({opacityProperty:true,visibilityProperty:true}))) return false;
+        const style = getComputedStyle(el), b = el.getBoundingClientRect();
+        return style.visibility === 'visible' && style.display !== 'none' && Number(style.opacity) > 0 &&
+          Math.min(b.right,innerWidth) > Math.max(0,b.left) && Math.min(b.bottom,innerHeight) > Math.max(0,b.top);
+      };
+      if ([...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(shown)) return false;
+      const control = 'button,a,[role="button"],[role="link"]';
+      const safe = el => {
+        if (!el || el.form || el.closest('form,[disabled],[aria-disabled="true"],[download],input,textarea,[contenteditable="true"]')) return false;
+        const anchor = el.closest('a[href]');
+        if (!anchor) return true;
+        let dest;
+        try { dest = new URL(anchor.getAttribute('href'), location.href); } catch { return false; }
+        return dest.origin === location.origin && !dest.username && !dest.password &&
+          dest.pathname.replace(/\/$/, '') === location.pathname.replace(/\/$/, '') &&
+          !dest.searchParams.has('img_index') && (!anchor.target || anchor.target === '_self');
+      };
+      const hit = (el, target) => {
+        if (!shown(el) || !safe(target)) return false;
+        const b = el.getBoundingClientRect();
+        const pointed = document.elementFromPoint((Math.max(0,b.left)+Math.min(innerWidth,b.right))/2,
+                                                 (Math.max(0,b.top)+Math.min(innerHeight,b.bottom))/2);
+        return pointed && target.contains(pointed) && safe(pointed);
+      };
+      const candidates = new Set();
+      const label = 'continue on web';
+      // A single React control may have multiple nested roles, or no role.
+      // Prefer the innermost text so delegated click handlers receive the tap.
+      for (const el of document.querySelectorAll('button,a,[role="button"],[role="link"],span,div,[aria-label]')) {
         const aria = normalize(el.getAttribute('aria-label'));
-        if ((label || aria) !== 'continue on web' || (aria && aria !== 'continue on web')) return false;
-        const anchor = el.closest('a');
-        if (anchor && anchor.hasAttribute('href')) {
-          let dest;
-          try { dest = new URL(anchor.getAttribute('href'), location.href); } catch { return false; }
-          if (dest.origin !== location.origin || dest.username || dest.password ||
-              dest.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, '') ||
-              (anchor.target && anchor.target !== '_self')) return false;
+        if (aria && aria !== label) continue;
+        if (!aria && el.childElementCount > 5) continue;
+        const words = normalize(el.textContent);
+        if ((words || aria) !== label) continue;
+        const target = el.closest(control) || el;
+        const targetName = normalize(target.getAttribute('aria-label'));
+        if ((targetName && targetName !== label) || !safe(el) || !hit(el, target)) continue;
+        if (!el.closest(control) && !el.closest('header,nav,[role=banner]') &&
+            !/watch this reel in the app|open instagram/.test(normalize(document.body.innerText)) &&
+            getComputedStyle(el).cursor !== 'pointer') continue;
+        candidates.add(target);
+      }
+      // Only the close button of Instagram's optional signup invitation.
+      // Never dismiss a player, a credential form, or an unrelated dialog.
+      for (const icon of document.querySelectorAll('svg[aria-label="Close" i],button[aria-label="Close" i],[role="button"][aria-label="Close" i]')) {
+        const target = icon.closest('button,[role="button"]');
+        if (!target || !shown(icon) || !safe(target) || !hit(target, target) || target.closest('a[href]')) continue;
+        const name = normalize(target.getAttribute('aria-label') || target.innerText);
+        if (name && name !== 'close') continue;
+        for (let box = target.parentElement; box && box !== document.body; box = box.parentElement) {
+          const dialog = box.matches('[role="dialog"],[aria-modal="true"],dialog');
+          if (box.querySelector('video,article,main')) break;
+          const text = normalize(box.innerText);
+          if (/never miss a post from /.test(text) && /sign up for instagram to stay in the loop/.test(text) &&
+              /\bsign up\b/.test(text) && /\blog in\b/.test(text) &&
+              !/confirm your identity|verification code|security code|enter your password/.test(text)) {
+            candidates.add(target);
+            break;
+          }
+          if (dialog) break;
         }
-        if (el.checkVisibility && !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
-        const style = getComputedStyle(el), box = el.getBoundingClientRect();
-        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0 ||
-            box.width <= 0 || box.height <= 0) return false;
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return hit && el.contains(hit);
-      });
+      }
+      const choices = [...candidates].filter(el => ![...candidates].some(other => el !== other && el.contains(other)));
       if (choices.length !== 1) return false;
       choices[0].click();
       return true;
@@ -43,8 +87,13 @@ enum MetaPlayback {
     // unambiguous player one silent start. The normal probe still validates it.
     static let playInline = #"""
     (() => {
-      if (window !== top || document.hidden ||
-          document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return false;
+      if (window !== top || document.hidden || location.protocol !== 'https:' ||
+          !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname) ||
+          !/^\/(?:(?:[\w.]+\/)?(?:reels?|p|tv)|share(?:\/reel)?)\/[\w-]+\/?$/.test(location.pathname) ||
+          /^\/(?:login|accounts|checkpoint|challenge|signup|consent|auth|oauth|reg)(?:[./]|$)/i.test(location.pathname)) return false;
+      if ([...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(el =>
+          el.getClientRects().length && getComputedStyle(el).visibility === 'visible' &&
+          (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true})))) return false;
       const visible = Array.from(document.querySelectorAll('video')).filter(v => {
         const b = v.getBoundingClientRect();
         if (Math.min(innerWidth, b.right) - Math.max(0, b.left) < 120 ||
@@ -54,7 +103,7 @@ enum MetaPlayback {
       if (visible.length !== 1) return false;
       const v = visible[0];
       if (!v.paused || v.played.length || v.error || v.mediaKeys || v.webkitKeys || v.srcObject ||
-          !v.currentSrc || /(?:^|\s)nodownload(?:\s|$)/i.test(v.getAttribute('controlslist') || '')) return false;
+          (!v.currentSrc && !v.getAttribute('src') && !v.querySelector('source[src]')) || /(?:^|\s)nodownload(?:\s|$)/i.test(v.getAttribute('controlslist') || '')) return false;
       v.muted = true;
       v.playsInline = true;
       v.play().catch(() => {});

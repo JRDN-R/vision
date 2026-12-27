@@ -132,9 +132,11 @@ FUPCJ's existing Vortex retention policy still applies to server copies.
 
 ## Private Facebook videos and Instagram reels
 
-After a failed Instagram lookup, Vision 1.1.3 checks the same post in a
-temporary browser behind Vortex for up to 12 seconds. It tries **Continue on
-web** once if Instagram offers it. Keep Vision open for this step. A lookup
+After an Instagram lookup or video download fails, Vision 1.1.4 checks the
+same post in a temporary browser behind Vortex. It waits up to 18 seconds
+for the page to load, then checks for up to 16 seconds. It selects **Continue
+on web** or closes Instagram’s optional **Never miss a post** reminder.
+Keep Vision open for this step. A lookup
 offers **Save to Photos** for a single playable file. If you already requested
 a video download, Vortex saves the recovered video automatically. The local
 copy uses the available source quality. Cancel stops the check. A true login

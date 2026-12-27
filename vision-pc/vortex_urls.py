@@ -146,10 +146,21 @@ def resolve_shared_url(value, session=None):
         import requests
         session = requests.Session()
         session.trust_env = False
+    instagram_share = value if platform(value) == 'instagram' and parsed.path.startswith('/share/') else None
     for _ in range(6):
         with session.get(value, allow_redirects=False, stream=True, timeout=(5, 10)) as response:
             if response.status_code not in (301, 302, 303, 307, 308):
                 response.raise_for_status()
                 return normalize_url(value)
             value = validate_input(normalize_url(urljoin(value, response.headers.get('Location', ''))), 'download')
+            if instagram_share:
+                from vortex_meta import meta_post
+                target = meta_post(value)
+                if not target or target[0] != 'instagram':
+                    # A generic HTTP client can receive a login redirect
+                    # instead of the post. Give the original link to the
+                    # browser, never the login/next URL or a different site.
+                    return instagram_share
+                if not urlsplit(target[1]).path.startswith('/share/'):
+                    return target[1]  # Pin the first concrete post.
     raise ValueError('This shared link redirected too many times.')

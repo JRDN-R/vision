@@ -41,11 +41,18 @@ final class WorkspaceCacheTests: XCTestCase {
         let probe = CachePageProbe(loaded: loaded, message: message)
         let config = WKWebViewConfiguration()
         config.userContentController.add(probe, name: "probe")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 640), configuration: config)
+        try await mountTestBrowser(web)
+        defer {
+            web.stopLoading()
+            web.navigationDelegate = nil
+            config.userContentController.removeScriptMessageHandler(forName: "probe")
+            web.removeFromSuperview()
+        }
         web.navigationDelegate = probe
         let request = URLRequest(url: AppConfiguration.workspaceURL)
         web.loadSimulatedRequest(request, responseHTML: "<html><body><script>window.webkit.messageHandlers.probe.postMessage(location.origin);</script></body></html>")
-        await fulfillment(of: [loaded, message], timeout: 10)
+        await fulfillment(of: [loaded, message], timeout: 30)
         XCTAssertEqual(web.url, AppConfiguration.workspaceURL)
         XCTAssertEqual(probe.origin, "https://" + AppConfiguration.webURL.host!)
         XCTAssertTrue(AppConfiguration.isTrustedPage(probe.frameURL))

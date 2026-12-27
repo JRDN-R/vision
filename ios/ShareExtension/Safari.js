@@ -9,18 +9,23 @@ var ExtensionPreprocessingJS = new (class {
         // Never fall back to public submission for a Meta player or media host.
         if (/(?:^|\.)(?:facebook\.com|instagram\.com|fb\.watch|fbcdn\.net|cdninstagram\.com)\.?$/i.test(location.hostname)) {
           const inspect = () => __VORTEX_PLAYBACK_INSPECT__;
+          const chooseWeb = () => __VORTEX_CONTINUE_ON_WEB__;
+          const playInline = () => __VORTEX_PLAY_INLINE__;
           let playback = inspect();
-          if (playback.state === 'idle' && __VORTEX_CONTINUE_ON_WEB__) {
-            // Tap once, then wait briefly for Instagram to replace the preview.
+          if (['idle', 'stream'].includes(playback.state) && chooseWeb()) {
+            // The sheet may pause playback. Give the revealed player one
+            // muted start and require the ordinary file checks before saving.
+            let started = false;
             const until = Date.now() + 3000;
-            while (Date.now() < until) {
+            for (let remaining = 20; remaining && Date.now() < until; remaining--) {
               await new Promise(resolve => setTimeout(resolve, 150));
               if (location.href !== result.page || window.top !== window) {
                 result.state = 'changed';
                 return;
               }
               playback = inspect();
-              if (playback.state !== 'idle') break;
+              if (!['idle', 'stream'].includes(playback.state)) break;
+              if (!started && playback.state === 'idle') started = playInline();
             }
           }
           Object.assign(result, playback);
