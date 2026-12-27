@@ -14,8 +14,8 @@ Object.assign(state, {moisesShortcutConfigured:false, moisesShortcutRequest:null
 const MOISES_SHORTCUT_NAME = 'Vortex to Moises';
 const MOISES_SHORTCUT_SETUP_KEY = 'vortex:moises-shortcut:v1';
 try { state.moisesShortcutConfigured = localStorage.getItem(MOISES_SHORTCUT_SETUP_KEY) === 'ready'; } catch {}
-const MOISES_SHARE_LIMIT = 32 * 1024 * 1024;
-const MOISES_MIME_TYPES = Object.freeze({mp4:'video/mp4', mov:'video/quicktime', m4a:'audio/mp4', mp3:'audio/mpeg', wav:'audio/wav'});
+const FILE_SHARE_LIMIT = 32 * 1024 * 1024;
+const MEDIA_MIME_TYPES = Object.freeze({mp4:'video/mp4', mov:'video/quicktime', m4a:'audio/mp4', mp3:'audio/mpeg', wav:'audio/wav'});
 const searchObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
   if (entries.some(entry => entry.isIntersecting) && !state.searchFailed) void loadMoreResults();
 }, {rootMargin:'240px'}) : null;
@@ -652,6 +652,37 @@ function discardQueuedDownload() {
   if (state.queuedDownload && !state.queuedDownload.fromRetry) state.queuedDownload = null;
   state.downloadError = '';
 }
+// Safari can share a typed video file into Photos on a fresh tap. Keep the
+// prepared file in memory only, tied to this account and download.
+function photoVideoType(job) {
+  if (!isAppleBrowser()) return '';
+  const ext = (job.filename || '').split('.').pop().toLowerCase();
+  return ['mp4','mov','m4v'].includes(ext) ? (MEDIA_MIME_TYPES[ext] || 'video/mp4') : '';
+}
+function canPrepareShare(job) {
+  return typeof navigator.share === 'function' && typeof navigator.canShare === 'function' &&
+    Number(job.size) > 0 && Number(job.size) <= FILE_SHARE_LIMIT;
+}
+function makeShareFile(job, blob) {
+  if (!blob.size || blob.size > FILE_SHARE_LIMIT) throw new Error(photoVideoType(job) ? 'Use Vision to save this video directly to Photos, or download the file.' : 'Use Save file for this larger download.');
+  const file = new File([blob], job.filename || 'media', {type:photoVideoType(job) || blob.type || 'application/octet-stream'});
+  if (!navigator.canShare({files:[file]})) throw new Error(photoVideoType(job) ? 'This browser cannot share this file. Use Vision or download the file.' : 'This file cannot be shared by your browser. Use Save file instead.');
+  return file;
+}
+async function shareVideo(ready) {
+  if (ready.sharing || ready.epoch !== accountEpoch() || !user()) return;
+  if (!ready.photoFile) { await openActions(ready.id); return; }
+  ready.sharing = true;
+  try { await navigator.share({files:[ready.photoFile]}); }
+  catch (error) {
+    if (error.name !== 'AbortError' && state.readyDownload === ready && ready.epoch === accountEpoch())
+      notice('Couldn’t share this video. Retry or open Vision to save to Photos.', true);
+  } finally { ready.sharing = false; }
+}
+function preparingPhotos(intent) {
+  return isAppleBrowser() && intent.delivery === 'save' && intent.options.downloadMode === 'video' &&
+    !['image', 'gallery'].includes(state.selected?.mediaType);
+}
 function renderDownloadStatus() {
   const button = $('downloadButton'), status = $('downloadStatus'), fallback = $('downloadFallback');
   const key = currentDownloadKey(), input = state.selected?.url;
@@ -667,16 +698,21 @@ function renderDownloadStatus() {
   } else if (running) {
     const job = getJob(running[0]);
     const progress = Number.isFinite(Number(job?.progress)) && job?.progress != null ? ' · ' + Math.round(job.progress) + '%' : '';
-    message = running[1].delivering ? 'File ready · Preparing secure download…' : (job?.phase || (job?.status === 'queued' ? 'Queued on FUPCJ Server' : 'Processing on FUPCJ Server')) + progress + (running[1].delivery === 'moises' ? ' · Preparing for Moises' : ' · Saving automatically when ready');
+    message = running[1].delivering ? 'File ready · Preparing secure download…' : (job?.phase || (job?.status === 'queued' ? 'Queued on FUPCJ Server' : 'Processing on FUPCJ Server')) + progress + (running[1].delivery === 'moises' ? ' · Preparing for Moises' : preparingPhotos(running[1]) ? ' · Preparing for Photos' : ' · Saving automatically when ready');
     working = true;
   } else if (ready) {
-    message = ready.delivery === 'moises' ? moisesReadyMessage() : 'File ready. Download started automatically where supported. You can also save it below.';
+    if (ready.photos) {
+      message = ready.photoFile ? 'Tap Save to Photos, then choose Save Video in the share sheet.'
+        : 'To save this video to Photos, use Vision. You can also save it to Files below.';
+    } else message = ready.delivery === 'moises' ? moisesReadyMessage() : 'File ready. Download started automatically where supported. You can also save it below.';
   } else if (state.downloadError && input) {
     message = state.downloadError;
   } else if (state.qualityRefreshing && input) {
     message = 'Checking ' + qualityLabel(state.quality) + ' quality… You can tap Download now.';
     working = true;
   }
+  $('downloadLabel').textContent = ready?.photos ? (ready.photoFile ? 'Save to Photos' : 'Video options') : 'Download';
+  fallback.textContent = ready?.photos ? 'Save to Files' : 'Save file manually';
   button.disabled = false;
   button.dataset.working = String(working);
   status.textContent = message; status.hidden = !message;
@@ -722,7 +758,9 @@ async function flushDownloadQueue() {
       notice('Download accepted. Vision is transferring it in the background. Videos save to Photos when access is enabled; audio asks for a Files destination in Downloads.');
     } else {
       state.autoSaveJobs.set(job.id, {...intent, delivering:false});
-      notice(intent.delivery === 'moises' ? 'Preparing your file. Keep Vortex open, then tap Open in Moises when it is ready.' : 'Download accepted. Keep Vortex open to save automatically when the file is ready; it will also remain in Download history.');
+      notice(intent.delivery === 'moises' ? 'Preparing your file. Keep Vortex open, then tap Open in Moises when it is ready.' : preparingPhotos(intent)
+        ? 'Keep Vortex open while your video is prepared for Photos.'
+        : 'Download accepted. Keep Vortex open to save automatically when the file is ready; it will also remain in Download history.');
     }
     renderJobs(); renderProcessing(); checkAutoSaves(); renderDownloadStatus(); scheduleRefresh(500);
   } catch (error) {
@@ -741,6 +779,7 @@ function downloadSelected(input = state.selected?.url, quality = state.quality, 
   const chosen = options || downloadOptions(), effectiveQuality = chosen.downloadMode === 'audio' ? 'max' : quality;
   const key = downloadKey(input, effectiveQuality, chosen);
   if (!fromRetry && state.readyDownload?.key === key && seconds(state.readyDownload.expiresAt) > Date.now() + 5000) {
+    if (delivery === 'save' && state.readyDownload.photos) return shareVideo(state.readyDownload);
     if (delivery === 'save') triggerBrowserSave(state.readyDownload.url, state.readyDownload.filename);
     return;
   }
@@ -778,10 +817,27 @@ function checkAutoSaves() {
           const ticket = await request(jobPath(id) + '/ticket', {method:'POST'});
           if (epoch !== accountEpoch() || state.autoSaveJobs.get(id) !== intent) return;
           const url = validateTicketURL(job, ticket);
-          state.readyDownload = {key:intent.key, input:intent.input, filename:job.filename || 'media', url:url.href, expiresAt:ticket.expiresAt, delivery:intent.delivery || 'save'};
+          const photos = intent.delivery === 'save' && !!photoVideoType(job);
+          let photoFile = null;
+          if (photos && canPrepareShare(job) && currentDownloadKey() === intent.key) {
+            try {
+              const blob = await request(jobPath(id) + '/file', {binary:true, timeout:90000});
+              if (epoch !== accountEpoch() || state.autoSaveJobs.get(id) !== intent || !user()) return;
+              if (currentDownloadKey() === intent.key) photoFile = makeShareFile(job, blob);
+            } catch { /* Leave the explicit download and history options available. */ }
+          }
+          if (epoch !== accountEpoch() || state.autoSaveJobs.get(id) !== intent || !user()) return;
+          if (photos && currentDownloadKey() !== intent.key) {
+            state.autoSaveJobs.delete(id); renderDownloadStatus();
+            notice('Video ready in Download history. Open its options to save it.');
+            return;
+          }
+          state.readyDownload = {id, epoch, photos, photoFile, key:intent.key, input:intent.input, filename:job.filename || 'media', url:url.href, expiresAt:ticket.expiresAt, delivery:intent.delivery || 'save'};
           state.autoSaveJobs.delete(id); renderDownloadStatus();
           if (intent.delivery === 'moises') {
             if (currentDownloadKey() === intent.key) moisesNotice(moisesReadyMessage());
+          } else if (photos) {
+            notice();
           } else {
             triggerBrowserSave(url.href, job.filename || 'media');
             notice('Your file is ready. The download should start automatically. If your browser blocks it, tap Save file below or use Download history.');
@@ -831,7 +887,7 @@ function moisesContextCurrent(context) {
   if (!context.jobId) return true;
   const job = getJob(context.jobId), ready = state.readyDownload;
   return ready?.key === context.key && ready.url === context.url && job?.kind === 'download' && job.status === 'complete' && job.resultReady &&
-    Number(job.size) > 0 && Number(job.size) <= MOISES_SHARE_LIMIT && (!job.expiresAt || seconds(job.expiresAt) > Date.now() + 5000);
+    Number(job.size) > 0 && Number(job.size) <= FILE_SHARE_LIMIT && (!job.expiresAt || seconds(job.expiresAt) > Date.now() + 5000);
 }
 function renderMoisesControl() {
   if (state.moisesContext && !moisesContextCurrent(state.moisesContext)) resetMoisesHandoff();
@@ -894,7 +950,7 @@ async function openMoisesShortcut() {
     const match = new URL(ready.url, BACKEND).pathname.match(/^\/api\/vortex\/jobs\/([\w-]{1,120})\/file$/);
     job = match && getJob(match[1]);
     if (!moisesShortcutJobReady(job)) throw new Error('The media file is no longer available. Tap Download to prepare it again.');
-    if (!MOISES_MIME_TYPES[String(job.filename || ready.filename).split('.').pop().toLowerCase()]) throw new Error('Choose M4A, MP3 or WAV audio, or MP4/MOV video for Moises.');
+    if (!MEDIA_MIME_TYPES[String(job.filename || ready.filename).split('.').pop().toLowerCase()]) throw new Error('Choose M4A, MP3 or WAV audio, or MP4/MOV video for Moises.');
     fileURL = moisesShortcutFileURL(job, ready);
   } catch (error) { moisesNotice(error.message, true); return; }
   if (seconds(ready.expiresAt) > Date.now() + 60000) {
@@ -974,7 +1030,7 @@ async function shareMoisesFile() {
     moisesNotice('The media file is no longer ready. Tap Download to prepare it again.', true); return;
   }
   const size = Number(job.size);
-  if (!(size > 0) || size > MOISES_SHARE_LIMIT) {
+  if (!(size > 0) || size > FILE_SHARE_LIMIT) {
     moisesNotice('This file exceeds Vortex’s 32 MB sharing limit or has no reported size. Save to Files, then import it inside Moises.', true); return;
   }
   Object.assign(context, {jobId:job.id, url:ready.url, controller:new AbortController()});
@@ -984,9 +1040,9 @@ async function shareMoisesFile() {
     // account’s Authorization header, and no secure URL/token is shared with apps.
     const blob = await request(jobPath(job.id) + '/file', {binary:true, timeout:90000, signal:context.controller.signal});
     if (state.moisesPreparing !== context || !moisesContextCurrent(context)) return;
-    if (!blob.size || blob.size > MOISES_SHARE_LIMIT) throw new Error('This file cannot be shared within Vortex’s 32 MB limit. Save to Files and import inside Moises.');
+    if (!blob.size || blob.size > FILE_SHARE_LIMIT) throw new Error('This file cannot be shared within Vortex’s 32 MB limit. Save to Files and import inside Moises.');
     const filename = job.filename || ready.filename || 'media.' + (state.downloadMode === 'audio' ? state.audioFormat : state.videoFormat);
-    const mime = MOISES_MIME_TYPES[String(filename).split('.').pop().toLowerCase()];
+    const mime = MEDIA_MIME_TYPES[String(filename).split('.').pop().toLowerCase()];
     if (!mime) throw new Error('Share MP4/MOV video or M4A/MP3/WAV audio. Save other formats to Files and import inside Moises.');
     const file = new File([blob], filename, {type:mime});
     if (!navigator.canShare({files:[file]})) throw new Error('This browser cannot share this file. Save to Files and import inside Moises.');
@@ -1192,8 +1248,8 @@ async function prepareTicket(job, epoch = state.actionEpoch) {
   state.ticket = {url:url.href, expiresAt:ticket.expiresAt};
   const save = $('saveFile'); save.href = url.href; save.download = job.filename || 'media'; save.rel = 'noreferrer'; save.hidden = false;
   $('actionStatus').textContent = (job.expiresAt ? expiryLabel(job.expiresAt) + '. ' : '') +
-    (isAppleMobile() && /\.(mp4|mov|m4v)$/i.test(job.filename || '')
-      ? 'To add this video to Photos, use Share and choose Save Video when available.'
+    (photoVideoType(job)
+      ? (canPrepareShare(job) ? 'Prepare for Photos, then share the video and choose Save Video.' : 'Use Vision to save this video to Photos. Safari can download it to Files.')
       : 'Download opens your file. On iPhone, use the browser’s Share menu to save to Files.');
 }
 async function openActions(id) {
@@ -1216,7 +1272,9 @@ async function openActions(id) {
     $('actionStatus').textContent = 'Preparing your secure download…';
     // Avoid loading large videos into mobile memory. File sharing is opt-in and
     // capped; direct attachment delivery streams files of any accepted size.
-    $('shareFile').hidden = !(navigator.share && navigator.canShare && Number(job.size) > 0 && Number(job.size) <= 32 * 1024 * 1024);
+    $('shareFile').hidden = !canPrepareShare(job);
+    $('saveFile').textContent = photoVideoType(job) ? 'Save to Files' : 'Download';
+    if (photoVideoType(job)) $('shareFile').textContent = 'Prepare for Photos';
     try { await prepareTicket(job, epoch); } catch (error) { if (actionCurrent(id, epoch)) $('actionStatus').textContent = error.message; }
   }
 }
@@ -1224,17 +1282,16 @@ async function shareAction() {
   const id = state.actionId, job = getJob(id), epoch = state.actionEpoch; if (!job) return;
   if (state.share) {
     // This call is made directly from the second tap, preserving iOS activation.
-    try { await navigator.share({files:[state.share], title:titleFor(job)}); } catch (error) { if (error.name !== 'AbortError' && actionCurrent(id, epoch)) $('actionStatus').textContent = 'Sharing is unavailable here. Use Save file instead.'; }
+    try { await navigator.share(photoVideoType(job) ? {files:[state.share]} : {files:[state.share], title:titleFor(job)}); } catch (error) { if (error.name !== 'AbortError' && actionCurrent(id, epoch)) $('actionStatus').textContent = 'Sharing is unavailable here. Use Save file instead.'; }
     return;
   }
   $('shareFile').disabled = true; $('actionStatus').textContent = 'Preparing the file for your share sheet…';
   try {
     const blob = await request(jobPath(id) + '/file', {binary:true, timeout:90000});
     if (!actionCurrent(id, epoch)) return;
-    if (blob.size > 32 * 1024 * 1024) throw new Error('Use Save file for this larger download.');
-    const file = new File([blob], job.filename || 'media', {type:blob.type || 'application/octet-stream'});
-    if (!navigator.canShare({files:[file]})) throw new Error('This file cannot be shared by your browser. Use Save file instead.');
-    state.share = file; $('shareFile').textContent = 'Share file'; $('actionStatus').textContent = 'Ready. Tap Share file to open your share sheet.';
+    state.share = makeShareFile(job, blob);
+    $('shareFile').textContent = photoVideoType(job) ? 'Save to Photos' : 'Share file';
+    $('actionStatus').textContent = photoVideoType(job) ? 'Tap Save to Photos, then choose Save Video in the share sheet.' : 'Ready. Tap Share file to open your share sheet.';
   } catch (error) { if (actionCurrent(id, epoch)) $('actionStatus').textContent = error.message; }
   finally { if (actionCurrent(id, epoch)) $('shareFile').disabled = false; }
 }

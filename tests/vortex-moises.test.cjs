@@ -62,6 +62,110 @@ function harness({ios=false, configured=false, storage=new Map()}={}) {
     binaryCalls:()=>calls.filter(call=>call.options.binary)};
 }
 
+// Complete a normal Download request through the same queue the website polls.
+async function finishSafariVideo(h, ext='mp4', size=5) {
+  h.ready(ext);
+  h.sandbox.fixtureFormat = ext;
+  h.evaluate('state.readyDownload=null; state.jobs=[]; state.videoFormat=fixtureFormat; downloadSelected()');
+  await tick();
+  const job = h.evaluate('state.jobs[0]');
+  assert.equal(job.status, 'queued');
+  assert.equal(job.downloadMode, 'video');
+  Object.assign(job, {status:'complete', resultReady:true, filename:'fixture.'+ext, size, expiresAt:Date.now()/1000+86400});
+  h.evaluate('checkAutoSaves()');
+  await tick();
+  assert.equal(h.saved.length, 0, 'completion should not send a video straight to Files');
+  assert.equal(h.shared.length, 0, 'opening the Share Sheet requires a fresh tap');
+  return job;
+}
+
+test('Safari prepares each video for Save Video and shares only the typed File on a fresh tap', async () => {
+  for (const [ext, mime] of [['mp4','video/mp4'], ['mov','video/quicktime']]) {
+    const h = harness({ios:true});
+    if (ext === 'mov') Object.assign(h.sandbox.navigator, {userAgent:'Macintosh', platform:'MacIntel', maxTouchPoints:5});
+    const job = await finishSafariVideo(h, ext);
+    assert.equal(h.node('downloadLabel').textContent, 'Save to Photos');
+    assert.equal(h.binaryCalls().length, 1);
+    assert.equal(h.binaryCalls()[0].route, '/vortex/jobs/'+job.id+'/file');
+    h.evaluate('downloadSelected()');
+    assert.equal(h.shared.length, 1, 'share should run synchronously in the tap handler');
+    const payload = h.shared[0];
+    assert.deepEqual(Object.keys(payload), ['files']);
+    assert.equal(payload.files.length, 1);
+    const file = payload.files[0];
+    assert.ok(file instanceof File);
+    assert.equal(file.name, job.filename);
+    assert.equal(file.type, mime);
+    assert.equal(await file.text(), 'media');
+    assert.equal(h.saved.length, 0);
+    assert.equal(h.binaryCalls().length, 1);
+  }
+});
+
+test('cancelling the iPhone video Share Sheet never starts a Files download', async () => {
+  const h = harness({ios:true});
+  await finishSafariVideo(h);
+  let attempts = 0;
+  h.sandbox.navigator.share = async () => {
+    attempts++;
+    throw Object.assign(new Error('Cancelled'), {name:'AbortError'});
+  };
+  h.evaluate('downloadSelected()');
+  await tick();
+  assert.equal(attempts, 1);
+  assert.equal(h.saved.length, 0);
+  assert.equal(h.node('downloadButton').disabled, false);
+});
+
+test('Safari discards a late video response after sign-out', async () => {
+  const h = harness({ios:true});
+  let release;
+  h.setBinary(() => new Promise(resolve => { release = resolve; }));
+  await finishSafariVideo(h);
+  assert.equal(typeof release, 'function');
+  h.sandbox.location = {replace() {}};
+  h.sandbox.document.querySelector = selector => selector === '.topbar' ? element() : null;
+  h.switchAccount(null);
+  await h.evaluate('accountChanged(null)');
+  release(new Blob(['media']));
+  await tick();
+  assert.equal(h.evaluate('state.readyDownload'), null);
+  assert.equal(h.node('downloadFallback').hidden, true);
+  assert.equal(h.node('downloadStatus').hidden, true);
+  assert.equal(h.saved.length, 0);
+  assert.equal(h.shared.length, 0);
+});
+
+test('Safari keeps video sharing opt-in if the device rejects a file or the response exceeds the size cap', async () => {
+  for (const reason of ['unsupported', 'too large']) {
+    const h = harness({ios:true});
+    if (reason === 'unsupported') h.sandbox.navigator.canShare = () => false;
+    else h.setBinary(async () => ({size:LIMIT+1}));
+    await finishSafariVideo(h);
+    assert.equal(h.node('downloadLabel').textContent, 'Video options');
+    assert.equal(h.node('downloadFallback').hidden, false);
+    assert.equal(h.node('downloadFallback').textContent, 'Save to Files');
+    assert.equal(h.evaluate('state.readyDownload.photoFile'), null);
+  }
+});
+
+test('Safari offers an explicit file link for oversized video without fetching or auto-saving it', async () => {
+  const h = harness({ios:true});
+  const job = await finishSafariVideo(h, 'mp4', LIMIT+1);
+  assert.equal(h.binaryCalls().length, 0);
+  const fallback = h.node('downloadFallback');
+  assert.equal(fallback.hidden, false);
+  assert.equal(fallback.textContent, 'Save to Files');
+  assert.equal(fallback.download, job.filename);
+  assert.equal(fallback.href, BACKEND+'/api/vortex/jobs/'+job.id+'/file?ticket=fixture');
+  assert.equal(h.node('downloadLabel').textContent, 'Video options');
+  h.evaluate('downloadSelected()');
+  await tick();
+  assert.equal(h.node('actionDialog').open, true);
+  assert.equal(h.saved.length, 0);
+  assert.equal(h.binaryCalls().length, 0);
+});
+
 test('each Vortex audio/video format hands off a File with an explicit MIME type on a fresh tap', async () => {
   for (const [ext,type] of Object.entries({mp4:'video/mp4',mov:'video/quicktime',m4a:'audio/mp4',mp3:'audio/mpeg',wav:'audio/wav'})) {
     const h = harness(); h.ready(ext);

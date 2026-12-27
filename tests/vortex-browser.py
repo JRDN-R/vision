@@ -86,6 +86,10 @@ class Fixture:
     def route(self, route):
         request = route.request
         url = urlparse(request.url)
+        # WebKit routes the in-memory avatar through this handler too.
+        if request.url.startswith('blob:http://127.0.0.1:8899/'):
+            route.continue_()
+            return
         if request.url.startswith(BACKEND + '/api/venture/profile'):
             if request.method == 'OPTIONS':
                 self.respond(route, {})
@@ -668,8 +672,35 @@ def verify_safari_chooser(browser):
     submitted(page)
     assert dialog.is_hidden()
     assert len(api.jobs['alice']) == 2 and api.jobs['alice'][0]['input'] == reel
+    # The iPhone website should let the user choose Save Video without a
+    # competing attachment download. Only the OS share interface is mocked.
+    files = []
+    page.on('download', lambda item: files.append(item.suggested_filename))
+    page.evaluate('''Object.defineProperty(navigator,'canShare',{value:()=>true});
+      Object.defineProperty(navigator,'share',{value:async data=>{
+        window.__videoShare = {keys:Object.keys(data),type:data.files[0].type,name:data.files[0].name,
+          active:navigator.userActivation.isActive};
+      }});''')
+    lookup = api.jobs['alice'][0]
+    media = dict(VIDEO, url=reel, source='Instagram')
+    lookup.update(status='complete', phase='Media ready', media=media, results=[media])
+    refresh(page)
+    button = page.locator('#downloadButton')
+    button.click()
+    download = next_job(page, api, lookup['id'])
+    assert download['kind'] == 'download'
+    download.update(status='complete', phase='Ready', filename='Reel.mp4', size=19,
+                    format='mp4', resultReady=True, completedAt=time.time(), expiresAt=time.time()+86400)
+    refresh(page)
+    button.filter(has_text='Save to Photos').wait_for()
+    assert 'Save Video' in page.locator('#downloadStatus').inner_text()
+    assert not files and not page.evaluate('!!window.__videoShare')
+    no_overflow(page)
+    button.click()
+    assert page.evaluate('__videoShare') == dict(keys=['files'], type='video/mp4', name='Reel.mp4', active=True)
+    assert not files
     assert not errors and not api.unexpected, (errors, api.unexpected)
-    print('iPhone browser: no redirect, explicit public lookup, sign-in recovery, private app link passed', flush=True)
+    print('iPhone browser: lookup, sign-in recovery, private app link and tap to share a typed video passed', flush=True)
     context.close()
     print('iPhone browser: private post chooser, direct app link and explicit public lookup passed', flush=True)
 
