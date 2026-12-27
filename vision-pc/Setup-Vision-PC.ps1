@@ -27,7 +27,7 @@ $DownloadDir = Join-Path $InstallRoot 'downloads'
 $PythonExe = Join-Path $RuntimeDir 'python.exe'
 $Utf8 = New-Object Text.UTF8Encoding($false)
 # Keep every activation/rollback path in sync, including optional workers.
-$ProcessorFiles = @('server.py','membership.py','ios_companion.py','ios_live_activities.py','ios_notifications.py','requirements-ios.txt','standalone.py','standalone-bridge.html','standalone-manifest.json','trials.py','media.py','uploaded_media.py','frame_analysis.py','frame_context.py','frame_fallback.py','luna_captions.py','luna_caption_worker.py','gemini_captions.py','gemini_caption_worker.py','title_eyes.py','title_eyes_standby.py','media_share.py','media_share_assignments.py', 'account_upgrade.py','project_naming.py','sessions.py','local_inference.py','local_standby.py','local_timing.py','local_calibration.py','local_progress.py','local_runtime.py','local_variants.py','local_ultra.py','local_reasoning.py','local_overdrive.py','setup_qwen_ultra.py','setup_qwen_overdrive.py','Qwen-Ultra.ps1','Overdrive-Windows.ps1','setup_local_variant.py','local_visual.py','local_visual_runtime.py','local_visual_media.py','local_acceptance.py','local_preferences.py','Local-AI.ps1','Local-AI.txt','local-model-manifest.json','setup_local_ai.py','venture.py','venture_images.py', 'venture_dictation.py', 'venture_workspace.py', 'model_parameters.py', 'model-parameters.json', 'venture_profile.py', 'venture_memory.py','venture_files.py','venture_billing.py','venture-pricing.json','transcription.py','firebase_auth.py','audit_logs.py','setup_local.py','requirements.txt','sound_model.py','setup_sound_events.py','sound-model-manifest.json','requirements-sound.txt','documents.py','document_worker.py','setup_documents.py','requirements-documents.txt','requirements-documents-full.txt','Document-Tools.ps1','gemini_processing.py','gemini_access.py','gemini_credentials.py','gemini-pricing.json','activity_dashboard.py','account_administration.py','context_engine.py','context_sources.py','context_embeddings.py','context_integration.py','context_visual.py','setup_context.py','requirements-context.txt','Context-Tools.ps1','vortex.py','vortex_profiles.py','vortex_meta.py','vortex_imports.py','owned_assets.py','inspect_owned_assets.py','Durable-Assets.ps1','Durable-Assets.txt','vortex_network.py','vortex_worker.py','vortex_spotify.py','vortex_urls.py','vortex_adapters.py','vortex_race.py','vortex_services.py','vortex_egress.py','Vortex-Services.ps1','vortex-services.compose.yml','vortex-egress.Dockerfile','vortex-egress-policy.Dockerfile','vortex_egress_policy.sh','vortex-ingress.Dockerfile','requirements-vortex.txt','church_admin.py','church_notifications.py','church_browser.py','church_login.py','church_browser_install.py','requirements-church.txt','FirstUPCJax-Admins.ps1','church_oauth.py','church_mcp.py','church_runner.mjs','church_journal.mjs','church_scheduler.mjs','church_bridge.mjs','church-logo.svg')
+$ProcessorFiles = @('server.py','membership.py','ios_companion.py','ios_live_activities.py','ios_notifications.py','requirements-ios.txt','standalone.py','standalone-bridge.html','standalone-manifest.json','trials.py','media.py','uploaded_media.py','frame_analysis.py','frame_context.py','frame_fallback.py','luna_captions.py','luna_caption_worker.py','gemini_captions.py','gemini_caption_worker.py','title_eyes.py','title_eyes_standby.py','media_share.py','media_share_assignments.py', 'account_upgrade.py','project_naming.py','sessions.py','local_inference.py','local_standby.py','local_timing.py','local_calibration.py','local_progress.py','local_runtime.py','local_variants.py','local_ultra.py','local_reasoning.py','local_overdrive.py','setup_qwen_ultra.py','setup_qwen_overdrive.py','Qwen-Ultra.ps1','Overdrive-Windows.ps1','setup_local_variant.py','local_visual.py','local_visual_runtime.py','local_visual_media.py','local_acceptance.py','local_preferences.py','Local-AI.ps1','Local-AI.txt','local-model-manifest.json','setup_local_ai.py','venture.py','venture_images.py', 'venture_dictation.py', 'venture_workspace.py', 'model_parameters.py', 'model-parameters.json', 'venture_profile.py', 'venture_memory.py','venture_files.py','venture_billing.py','venture-pricing.json','transcription.py','firebase_auth.py','audit_logs.py','setup_local.py','requirements.txt','sound_model.py','setup_sound_events.py','sound-model-manifest.json','requirements-sound.txt','documents.py','document_worker.py','setup_documents.py','requirements-documents.txt','requirements-documents-full.txt','Document-Tools.ps1','gemini_processing.py','gemini_access.py','gemini_credentials.py','gemini-pricing.json','activity_dashboard.py','account_administration.py','context_engine.py','context_sources.py','context_embeddings.py','context_integration.py','context_visual.py','setup_context.py','requirements-context.txt','Context-Tools.ps1','vortex.py','vortex_profiles.py','vortex_meta.py','vortex_browser.py','vortex_imports.py','owned_assets.py','inspect_owned_assets.py','Durable-Assets.ps1','Durable-Assets.txt','vortex_network.py','vortex_worker.py','vortex_spotify.py','vortex_urls.py','vortex_adapters.py','vortex_race.py','vortex_services.py','vortex_egress.py','Vortex-Services.ps1','vortex-services.compose.yml','vortex-egress.Dockerfile','vortex-egress-policy.Dockerfile','vortex_egress_policy.sh','vortex-ingress.Dockerfile','requirements-vortex.txt','church_admin.py','church_notifications.py','church_browser.py','church_login.py','church_browser_install.py','requirements-church.txt','FirstUPCJax-Admins.ps1','church_oauth.py','church_mcp.py','church_runner.mjs','church_journal.mjs','church_scheduler.mjs','church_bridge.mjs','church-logo.svg')
 
 function Write-Stage([string]$Text) { Write-Host "`n$Text" -ForegroundColor Cyan }
 function Write-Utf8([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8) }
@@ -44,6 +44,20 @@ function Get-Download([string]$Url, [string]$Destination) {
         Move-Item -LiteralPath $Part -Destination $Destination -Force
     } finally {
         if (Test-Path -LiteralPath $Part) { Remove-Item -LiteralPath $Part -Force }
+    }
+}
+function Copy-ProcessorSource([string]$StageDirectory) {
+    $SourceBase = "https://raw.githubusercontent.com/JRDN-R/vision/$SourceRef/vision-pc"
+    foreach ($FileName in $ProcessorFiles) {
+        $Destination = Join-Path $StageDirectory $FileName
+        if ($SourceDirectory) {
+            $SourceFile = Join-Path $SourceDirectory $FileName
+            if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) { throw "Packaged server source is incomplete: $FileName" }
+            if ((Get-Item -LiteralPath $SourceFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked source: $FileName" }
+            Copy-Item -LiteralPath $SourceFile -Destination $Destination
+        } else {
+            Get-Download "$SourceBase/$FileName" $Destination
+        }
     }
 }
 function Assert-Checksum([string]$File, [string]$ChecksumUrl) {
@@ -351,7 +365,7 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
         }
         if ($CheckVortex) {
             $Health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/health' -Headers (Get-LocalDiagnosticHeaders $Configuration) -TimeoutSec 10
-            if ($Health.vortex.ready -ne $true -or $Health.vortex.engines.'yt-dlp' -ne $true -or $Health.vortex.engines.'gallery-dl' -ne $true -or $Health.vortex.engines.instaloader -ne $true -or $Health.vortex.engines.spotdl -ne $true) {
+            if ($Health.vortex.ready -ne $true -or $Health.vortex.engines.'yt-dlp' -ne $true -or $Health.vortex.engines.'gallery-dl' -ne $true -or $Health.vortex.engines.instaloader -ne $true -or $Health.vortex.engines.spotdl -ne $true -or $Health.vortex.engines.'instagram-web' -ne $true) {
                 throw 'The processor did not confirm all Vortex engines.'
             }
         }
@@ -669,9 +683,8 @@ function Install-VortexTools {
     New-Item -ItemType Directory -Path $StageDirectory,$PackagesPath | Out-Null
     Set-PrivateDirectory $StageDirectory
     Set-PrivateDirectory $PackagesPath
-    $SourceBase = "https://raw.githubusercontent.com/JRDN-R/vision/$SourceRef/vision-pc"
     Write-Stage '1/3 Staging Vortex engines in their own dependency directory'
-    foreach ($File in $ProcessorFiles) { Get-Download "$SourceBase/$File" (Join-Path $StageDirectory $File) }
+    Copy-ProcessorSource $StageDirectory
     Invoke-Checked $PythonExe (@('-m','py_compile') + @($ProcessorFiles | Where-Object { $_.EndsWith('.py') } | ForEach-Object { Join-Path $StageDirectory $_ }))
     # A separate target prevents specialist-engine dependencies from replacing
     # Flask, Whisper, document tools, or the current Vision yt-dlp installation.
@@ -679,7 +692,7 @@ function Install-VortexTools {
     # The supervisor uses psutil too. Keep this small core dependency available
     # when InstallVortexTools is run directly without a preceding Update.
     Invoke-Checked $PythonExe @('-m','pip','--isolated','install','--index-url','https://pypi.org/simple','--disable-pip-version-check','--no-input','--only-binary=:all:','psutil>=7.2,<8')
-    Invoke-Checked $PythonExe @('-c','import sys; sys.path.insert(0,sys.argv[1]); import yt_dlp, gallery_dl, instaloader, spotdl, yt_dlp_ejs', $PackagesPath)
+    Invoke-Checked $PythonExe @('-c','import sys; sys.path.insert(0,sys.argv[1]); import yt_dlp, gallery_dl, instaloader, spotdl, yt_dlp_ejs, playwright.sync_api', $PackagesPath)
     $Configuration = Read-Configuration
     if (-not $Configuration.vortex) { $Configuration | Add-Member -NotePropertyName vortex -NotePropertyValue ([pscustomobject]@{}) }
     $Configuration.vortex | Add-Member -NotePropertyName packagesPath -NotePropertyValue $PackagesPath -Force
@@ -794,20 +807,11 @@ try {
         $DnsName = Connect-Tailscale $Tailscale $Config
         $TargetPublic = ($Action -eq 'EnablePublic' -or $Config.publicAccess -eq $true)
         Assert-VisionRoute $Tailscale $DnsName $TargetPublic
-        $SourceBase = "https://raw.githubusercontent.com/JRDN-R/vision/$SourceRef/vision-pc"
         $StageDirectory = Join-Path $DownloadDir ('processor-update-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $StageDirectory | Out-Null
         # Stage source and install only missing/incompatible base dependencies
         # before the brief activation restart. Whisper packages/model are separate.
-        foreach ($FileName in $ProcessorFiles) {
-            if ($SourceDirectory) {
-                $SourceFile = Join-Path $SourceDirectory $FileName
-                if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) { throw "Packaged server source is incomplete: $FileName" }
-                Copy-Item -LiteralPath $SourceFile -Destination (Join-Path $StageDirectory $FileName)
-            } else {
-                Get-Download "$SourceBase/$FileName" (Join-Path $StageDirectory $FileName)
-            }
-        }
+        Copy-ProcessorSource $StageDirectory
         $CompileArguments = @('-m','py_compile') + @($ProcessorFiles | Where-Object { $_.EndsWith('.py') } | ForEach-Object { Join-Path $StageDirectory $_ })
         Invoke-Checked $PythonExe $CompileArguments
         Invoke-Checked $PythonExe @('-m','pip','--isolated','install','--index-url','https://pypi.org/simple','--disable-pip-version-check','--no-warn-script-location','--no-input','--only-binary=:all:','-r',(Join-Path $StageDirectory 'requirements.txt'))

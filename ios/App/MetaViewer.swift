@@ -22,7 +22,10 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published private(set) var busy = false
     @Published private(set) var error: String?
     @Published var export: Export?
+    @Published private(set) var saveResult: VideoPhotos.Result?
+    @Published private(set) var savingToPhotos = false
 
+    var onPhotoSaved: ((String) -> Void)?
     private var current: WKDownload?
     private var destination: URL?
     private var generation = 0
@@ -31,14 +34,22 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     private var probing = false
     private var expectedSize: Int64 = -1
     private var expectedDuration: Double = 0
+    private let automatic: Bool
+    private var continued = false
+    private var triedPlayback = false
+    private var checkUntil = Date.distantPast
 
-    init(post: MetaPost) {
+    init(post: MetaPost, automatic: Bool = false) {
         self.post = post
+        self.automatic = automatic
         host = post.url.host ?? post.provider
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = .all
+        // Permit inline, muted playback after Instagram's web choice. Never
+        // grant autoplay with sound in the background viewer.
+        config.mediaTypesRequiringUserActionForPlayback = post.provider == "Instagram" ? .audio : .all
+        if automatic { config.defaultWebpagePreferences.preferredContentMode = .mobile }
         browser = WKWebView(frame: .zero, configuration: config)
         super.init()
         browser.navigationDelegate = self
@@ -47,6 +58,9 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func openPost() {
         guard !busy, !closed else { return }
+        continued = false
+        triedPlayback = false
+        checkUntil = Date().addingTimeInterval(12)
         error = nil
         browser.load(URLRequest(url: post.url))
     }
@@ -54,7 +68,8 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
-        guard !closed, MetaPost.browserHost(action.request.url) != nil else {
+        guard !closed, MetaPost.browserHost(action.request.url) != nil,
+              !automatic || post.matchesInstagramPost(action.request.url) else {
             decisionHandler(.cancel)
             error = "This viewer only opens Facebook and Instagram. Return to the post to continue."
             return
@@ -69,7 +84,8 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        decisionHandler(!response.isForMainFrame || MetaPost.browserHost(response.response.url) != nil ? .allow : .cancel)
+        let allowed = MetaPost.browserHost(response.response.url) != nil && (!automatic || post.matchesInstagramPost(response.response.url))
+        decisionHandler(!response.isForMainFrame || allowed ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -101,10 +117,26 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
 
     private func inspect() async -> Video? {
         guard committed, let page = browser.url, MetaPost.browserHost(page) != nil else { return nil }
-        let value = try? await browser.evaluateJavaScript(MetaPlayback.inspect, in: nil, contentWorld: .defaultClient)
+        let samePost = post.matchesInstagramPost(page)
+        guard !automatic || samePost else { return nil }
+        let value: Any?
+        if automatic {
+            value = try? await browser.callAsyncJavaScript("""
+                if (location.href !== page || document.querySelector('input[type=password],input[autocomplete="one-time-code"]'))
+                    return {state:'restricted'};
+                const result = \(MetaPlayback.inspect);
+                if (result.state === 'ready')
+                    result.canonical = document.querySelector('meta[property="og:url"]')?.content || '';
+                return result;
+                """, arguments: ["page":page.absoluteString], in: nil, contentWorld: .defaultClient)
+        } else {
+            value = try? await browser.evaluateJavaScript(MetaPlayback.inspect, in: nil, contentWorld: .defaultClient)
+        }
         guard committed, !closed, browser.url == page, let info = value as? [String: Any] else { return nil }
         switch info["state"] as? String {
         case "ready":
+            if automatic, let canonical = info["canonical"] as? String, !canonical.isEmpty,
+               !post.matchesInstagramPost(URL(string: canonical)) { return nil }
             guard let raw = info["url"] as? String, let url = URL(string: raw), MetaFile.accepts(url),
                   let duration = info["duration"] as? Double, duration.isFinite, duration > 0, duration < 115200,
                   let width = info["width"] as? Int, let height = info["height"] as? Int else {
@@ -116,7 +148,21 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
         case "stream": status = "This player doesn’t expose a complete video file. Check the post’s own download options."
         case "restricted": status = "This video has download restrictions."
         case "ambiguous": status = "Play just the video you want to save."
-        default: status = "Sign in on the website if asked, then play the video."
+        default:
+            if samePost, !busy, !continued, Date() < checkUntil, NativeSession.currentUID == post.uid {
+                let clicked = try? await browser.evaluateJavaScript(MetaPlayback.continueOnWeb, in: nil, contentWorld: .defaultClient)
+                if clicked as? Bool == true {
+                    continued = true
+                    status = "Checking the Reel…"
+                    return nil
+                }
+            }
+            if samePost, continued, !triedPlayback, !busy, Date() < checkUntil,
+               browser.url == page, NativeSession.currentUID == post.uid {
+                let started = try? await browser.evaluateJavaScript(MetaPlayback.playInline, in: nil, contentWorld: .defaultClient)
+                triedPlayback = started as? Bool == true
+            }
+            status = "Sign in on the website if asked, then play the video."
         }
         return nil
     }
@@ -129,7 +175,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
             else if received > 0 { status = "Downloading · " + ByteCountFormatter.string(fromByteCount: received, countStyle: .file) }
             return
         }
-        guard !busy, !probing, export == nil else { return }
+        guard !busy, !probing, export == nil, saveResult == nil else { return }
         probing = true
         defer { probing = false }
         let found = await inspect()
@@ -137,7 +183,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 
     func downloadVideo() async {
-        guard !closed, !busy, let selected = video, NativeSession.currentUID == post.uid else { return }
+        guard !closed, !busy, saveResult == nil, let selected = video, NativeSession.currentUID == post.uid else { return }
         busy = true
         error = nil
         generation += 1
@@ -212,10 +258,8 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
                 self.cancel("The file was incomplete or did not match the video. Try playing it again.")
                 return
             }
-            self.busy = false
             self.video = nil
-            self.status = "Choose where to save the video."
-            self.export = Export(url: file)
+            await self.saveVerifiedVideo(file)
         }
     }
 
@@ -223,7 +267,44 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
         if download === current { cancel("Download failed. Replay the video to refresh its link.") }
     }
 
-    func clearFile() {
+    private func saveVerifiedVideo(_ file: URL) async {
+        let attempt = generation
+        busy = true
+        savingToPhotos = true
+        error = nil
+        status = "Saving to Photos…"
+        // PhotoKit can still be copying when the viewer is torn down.
+        // This task owns the file until import finishes or a retry is offered.
+        destination = nil
+        defer {
+            savingToPhotos = false
+            if destination != file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        }
+        let result = await VideoPhotos.saveLocal(file, requestAccess: {
+            await DownloadManager.shared.requestPhotoAccess()
+        }, onSaved: onPhotoSaved) {
+            !self.closed && self.generation == attempt && NativeSession.currentUID == self.post.uid
+        }
+        guard !closed, generation == attempt else { return }
+        guard let result, NativeSession.currentUID == post.uid else { cancel(); return }
+        if result != .saved { destination = file }
+        status = result.message
+        saveResult = result
+        busy = false
+    }
+
+    func retryPhotos() async {
+        guard !closed, !busy, export == nil, saveResult != nil, let file = destination else { return }
+        await saveVerifiedVideo(file)
+    }
+
+    func offerFiles() {
+        guard !closed, !busy, export == nil, saveResult != nil, let file = destination,
+              NativeSession.currentUID == post.uid else { return }
+        export = Export(url: file)
+    }
+
+    private func clearFile() {
         if let destination { try? FileManager.default.removeItem(at: destination.deletingLastPathComponent()) }
         destination = nil
     }
@@ -234,6 +315,8 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
         current = nil
         previous?.cancel { _ in }
         clearFile()
+        export = nil
+        saveResult = nil
         busy = false
         video = nil
         error = message
@@ -248,7 +331,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     }
 }
 
-private struct PostBrowser: UIViewRepresentable {
+struct PostBrowser: UIViewRepresentable {
     let model: MetaViewerModel
     func makeCoordinator() -> MetaViewerModel { model }
     func makeUIView(context: Context) -> WKWebView {
@@ -275,31 +358,15 @@ struct MetaViewer: View {
             VStack(spacing: 0) {
                 PostBrowser(model: model)
                 Divider()
-                HStack(spacing: 12) {
-                    if model.busy { ProgressView() }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(model.status).font(.subheadline.weight(.medium))
-                        if let video = model.video, !model.busy {
-                            Text("\(video.width) × \(video.height) · \(Int(video.duration.rounded())) s · Save only with permission")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let message = model.error { Text(message).font(.caption).foregroundStyle(.orange) }
-                    }
-                    Spacer(minLength: 0)
-                    if model.busy {
-                        Button("Cancel") { model.cancel() }
-                    } else if model.video != nil {
-                        Button("Download") { Task { await model.downloadVideo() } }.buttonStyle(.borderedProminent)
-                    }
-                }.padding().background(.regularMaterial)
+                VideoSaveControls(model: model, done: { dismiss() })
             }
             .navigationTitle(model.host)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(model.savingToPhotos) }
                 ToolbarItem(placement: .primaryAction) {
                     Button { model.openPost() } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("Reopen original post").disabled(model.busy)
+                        .accessibilityLabel("Reopen original post").disabled(model.busy || model.saveResult != nil)
                 }
             }
         }
@@ -312,8 +379,62 @@ struct MetaViewer: View {
                 do { try await Task.sleep(nanoseconds: 900_000_000) } catch { return }
             }
         }
-        .sheet(item: $model.export, onDismiss: { model.clearFile() }) { item in
-            FilesExporter(url: item.url) { _ in model.export = nil }
+    }
+}
+
+struct VideoSaveControls: View {
+    @ObservedObject var model: MetaViewerModel
+    let done: () -> Void
+    var cancel: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if model.busy { ProgressView() }
+                else if model.saveResult == .saved { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.busy ? model.status : model.saveResult?.message ?? model.status)
+                        .font(.subheadline.weight(.medium))
+                    if let video = model.video, !model.busy {
+                        Text("\(video.width) × \(video.height) · \(Int(video.duration.rounded())) s · Save only with permission")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let message = model.error { Text(message).font(.caption).foregroundStyle(.orange) }
+                }
+                Spacer(minLength: 0)
+                if model.busy {
+                    if !model.savingToPhotos {
+                        Button("Cancel", action: cancel ?? { model.cancel() })
+                    }
+                } else if model.saveResult == .saved {
+                    Button("Done", action: done)
+                } else if model.saveResult != nil, let cancel {
+                    Button("Close", action: cancel)
+                } else if model.video != nil {
+                    VStack(spacing: 6) {
+                        Button("Save to Photos") { Task { await model.downloadVideo() } }.buttonStyle(.borderedProminent)
+                        if let cancel { Button("Cancel", action: cancel) }
+                    }
+                }
+            }.padding()
+            if let result = model.saveResult, result != .saved, !model.busy {
+                HStack {
+                    if result == .needsAccess, let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Link("Settings", destination: settings)
+                    }
+                    if result != .restricted {
+                        Button("Retry Photos") { Task { await model.retryPhotos() } }.buttonStyle(.borderedProminent)
+                    }
+                    Button("Save to Files") { model.offerFiles() }.buttonStyle(.bordered)
+                }.padding(.horizontal).padding(.bottom)
+            }
+        }
+        .background(.regularMaterial)
+        .sheet(item: $model.export) { item in
+            FilesExporter(url: item.url) { saved in
+                model.export = nil
+                if saved { done() }
+            }
         }
     }
 }

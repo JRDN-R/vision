@@ -27,6 +27,8 @@ def meta_post(value):
         return None
     base = 'https://' + p.hostname + p.path
     if p.hostname in ('instagram.com', 'www.instagram.com', 'm.instagram.com'):
+        if 'img_index' in parse_qs(p.query, keep_blank_values=True):
+            return None  # Only the dedicated gallery adapters honor attachment selection.
         if re.fullmatch(r'/(?:[\w.]+/)?(?:reels?|p|tv)/[\w-]+/?|/share/(?:reel/)?[\w-]+/?', p.path):
             return 'instagram', base
     if p.hostname == 'fb.watch' and re.fullmatch(r'/[\w-]+/?', p.path):

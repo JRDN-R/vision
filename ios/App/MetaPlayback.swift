@@ -1,6 +1,67 @@
 // Evaluated in WebKit's isolated world. Only the current visible player can
 // supply a file. Never retain a previous result across navigations or reels.
 enum MetaPlayback {
+    // In Safari this expression is also embedded by generate_project.py.
+    // Returning true consumes the one click allowed for this post.
+    static let continueOnWeb = #"""
+    (() => {
+      if (window.top !== window || document.hidden || location.protocol !== 'https:' ||
+          location.port || location.username || location.password ||
+          !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname) ||
+          !/^\/(?:(?:[\w.]+\/)?(?:reels?|p|tv)|share(?:\/reel)?)\/[\w-]+\/?$/.test(location.pathname) ||
+          /^\/(?:login|accounts|checkpoint|challenge|signup|consent|auth|oauth|reg)(?:[./]|$)/i.test(location.pathname)) return false;
+      if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return false;
+      const normalize = text => (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const choices = Array.from(document.querySelectorAll('button,a,[role="button"],[role="link"]')).filter(el => {
+        if (el.form || el.closest('form,[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
+            el.matches(':disabled') || el.hasAttribute('download')) return false;
+        const label = normalize(el.innerText || el.textContent);
+        const aria = normalize(el.getAttribute('aria-label'));
+        if ((label || aria) !== 'continue on web' || (aria && aria !== 'continue on web')) return false;
+        const anchor = el.closest('a');
+        if (anchor && anchor.hasAttribute('href')) {
+          let dest;
+          try { dest = new URL(anchor.getAttribute('href'), location.href); } catch { return false; }
+          if (dest.origin !== location.origin || dest.username || dest.password ||
+              dest.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, '') ||
+              (anchor.target && anchor.target !== '_self')) return false;
+        }
+        if (el.checkVisibility && !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0 ||
+            box.width <= 0 || box.height <= 0) return false;
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit && el.contains(hit);
+      });
+      if (choices.length !== 1) return false;
+      choices[0].click();
+      return true;
+    })()
+    """#
+
+    // A scripted click need not grant autoplay. Give the newly revealed,
+    // unambiguous player one silent start. The normal probe still validates it.
+    static let playInline = #"""
+    (() => {
+      if (window !== top || document.hidden ||
+          document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return false;
+      const visible = Array.from(document.querySelectorAll('video')).filter(v => {
+        const b = v.getBoundingClientRect();
+        if (Math.min(innerWidth, b.right) - Math.max(0, b.left) < 120 ||
+            Math.min(innerHeight, b.bottom) - Math.max(0, b.top) < 90) return false;
+        return !v.checkVisibility || v.checkVisibility({opacityProperty:true, visibilityProperty:true});
+      });
+      if (visible.length !== 1) return false;
+      const v = visible[0];
+      if (!v.paused || v.played.length || v.error || v.mediaKeys || v.webkitKeys || v.srcObject ||
+          !v.currentSrc || /(?:^|\s)nodownload(?:\s|$)/i.test(v.getAttribute('controlslist') || '')) return false;
+      v.muted = true;
+      v.playsInline = true;
+      v.play().catch(() => {});
+      return true;
+    })()
+    """#
+
     static let inspect = #"""
     (() => {
       const idle = {state:'idle'}, stream = {state:'stream'};

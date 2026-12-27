@@ -1,4 +1,4 @@
-import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.5&rev=moises.1';
+import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.6&rev=moises.1';
 import '../mobile-menu-swipe.js?rev=swipe.1';
 
 const $ = id => document.getElementById(id);
@@ -35,6 +35,11 @@ function titleFor(job) { return job.media?.title || job.title || (job.kind === '
 function notice(message = '', error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
 // Keep direct playback links out of the public queue.
 function clearPostHelp() {
+  if (state.instagramCheck) {
+    state.instagramCheck = null;
+    try { Promise.resolve(window.VisionNative?.cancelInstagramCheck?.()).catch(() => {}); } catch {}
+    notice();
+  }
   state.nativePostJob = null;
   if ($('localVideoDialog').open) $('localVideoDialog').close();
   $('localVideoLink').removeAttribute('href');
@@ -119,7 +124,7 @@ function showPostOptions(post, source = '') {
     phone.removeAttribute('href');
     phone.onclick = null;
     $('postDescription').textContent = native
-      ? 'Sign in on ' + post.provider + ' and play the video. If the player provides a video file, tap Download to save it to Files.'
+      ? 'Sign in if asked and play the video. Tap Save to Photos when a complete file is available.'
       : 'Pair your ' + post.provider + ' browser on the server PC to use your saved sign-in for post links.';
     $('postDetails').textContent = native
       ? 'Your login stays in a private window on this iPhone. Closing it ends the session. Some streams can’t be saved.'
@@ -182,14 +187,36 @@ function submitSource(pasted = false) {
     void inspect(post.url);
   } else if (!pasted || safeURL(input)) void inspect(input);
 }
-function offerPostHelp(input, message, prompt) {
+async function offerPostHelp(input, message, prompt, lookup = false) {
   const post = /saved browser|connected browser/i.test(message) ? vortexPost(input) : vortexRestrictedPost(input, message);
   if (!post || !user()) return;
   $('postHelp').hidden = false;
   $('postHelp').textContent = post.provider + ' video options';
   $('postHelp').onclick = () => showPostOptions(post);
+  const canPrompt = () => prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]');
   const needsLogin = /sign[ -]?in|signed[ -]in|log[ -]?in|private (?:account|post|video|media)|friends[ -]only|authentication required/i.test(message);
-  if (prompt && needsLogin && !document.hidden && !state.menu && !document.querySelector('dialog[open]')) showPostOptions(post);
+  if (canPrompt() && post.provider === 'Instagram' && typeof window.VisionNative?.checkInstagramPost === 'function' &&
+      !/verification|captcha|saved browser|connected browser|rate.limit|too many requests|protected|drm/i.test(message)) {
+    // A failed download already belongs to the native manager. Only a
+    // foreground inspection needs a new, local check. Never enqueue the
+    // player's private URL or put it in the workspace.
+    if (!lookup) return;
+    const check = state.instagramCheck = {epoch:accountEpoch(), input:$('sourceInput').value.trim()};
+    notice();
+    let result;
+    try { result = await window.VisionNative.checkInstagramPost(post.url); } catch {}
+    if (state.instagramCheck !== check || check.epoch !== accountEpoch() || !user() ||
+        $('sourceInput').value.trim() !== check.input) return;
+    state.instagramCheck = null;
+    if (result === 'saved' || result === 'exported') {
+      notice(result === 'saved' ? 'Saved to Photos.' : 'Video saved.');
+      $('postHelp').hidden = true;
+      return;
+    }
+    if (result === 'cancelled') return;
+    notice(message, true);
+  }
+  if (canPrompt() && needsLogin) showPostOptions(post);
 }
 // Web and Windows deployments are independent; never infer the server release
 // from the menu label or keep a previously connected server's version on error.
@@ -527,7 +554,7 @@ function applyInspection() {
     if (state.appendSearch) searchFailure(message); else notice(message, job.status === 'error');
     const input = $('sourceInput').value.trim();
     if (job.status === 'error' && (input === state.inspectInput || input === job.input || (!input && !state.inspectInput))) {
-      offerPostHelp(state.inspectInput || job.input, message, !!state.inspectInput && !state.quietInspection);
+      void offerPostHelp(state.inspectInput || job.input, message, !!state.inspectInput && !state.quietInspection, true);
     }
   }
 }
@@ -1164,7 +1191,10 @@ async function prepareTicket(job, epoch = state.actionEpoch) {
   const url = validateTicketURL(job, ticket);
   state.ticket = {url:url.href, expiresAt:ticket.expiresAt};
   const save = $('saveFile'); save.href = url.href; save.download = job.filename || 'media'; save.rel = 'noreferrer'; save.hidden = false;
-  $('actionStatus').textContent = (job.expiresAt ? expiryLabel(job.expiresAt) + '. ' : '') + 'Download opens your file. On iPhone, use the browser’s Share menu to save to Files.';
+  $('actionStatus').textContent = (job.expiresAt ? expiryLabel(job.expiresAt) + '. ' : '') +
+    (isAppleMobile() && /\.(mp4|mov|m4v)$/i.test(job.filename || '')
+      ? 'To add this video to Photos, use Share and choose Save Video when available.'
+      : 'Download opens your file. On iPhone, use the browser’s Share menu to save to Files.');
 }
 async function openActions(id) {
   const job = getJob(id); if (!job || !user()) return;

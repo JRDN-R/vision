@@ -2,21 +2,116 @@
 
 This covers the webpage, not Apple's system Share controls or a live account.
 """
+import re
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ios'))
+from generate_project import safari_script
+
 SETUP = ROOT / 'vortex' / 'safari'
 SCRIPT = (SETUP / 'shortcut.js').read_text()
+SHARE = safari_script()
 GUIDE = 'https://vortex.test/vision/vortex/safari/'
 POST = 'https://www.facebook.com/share/v/abc/'
 REEL = 'https://www.instagram.com/reel/abc/'
 FILE = 'https://video.xx.fbcdn.net/movie.mp4?oh=abc%2F123&oe=1234'
 IG_FILE = 'https://scontent.cdninstagram.com/video.mp4?token=1234'
 
-# Keep the eligible formats, player selection and explicit restrictions in sync.
-probe = (ROOT/'ios/App/MetaPlayback.swift').read_text().split('#"""')[1].split('"""#')[0]
-assert probe.strip().replace('document.hidden || ', '') in SCRIPT
+# Both Safari entry points must retain the viewer's exact guardrails.
+viewer = (ROOT / 'ios/App/MetaPlayback.swift').read_text()
+for name in ('inspect', 'continueOnWeb'):
+    probe = re.search(rf'static let {name} = #"""(.*?)"""#', viewer, re.DOTALL)[1]
+    for script in (SCRIPT, SHARE):
+        assert probe.strip().replace('document.hidden || ', '') in script, name
+
+
+def check_instagram(page, native):
+    """Run the real Safari shortcut and extension against the same in-page transition."""
+    action = (SHARE + '\nExtensionPreprocessingJS.run({completionFunction: completion});'
+              if native else SCRIPT)
+
+    def check(markup, behavior='ready', clicks=0, expected='idle'):
+        page.goto(REEL)
+        page.evaluate("""([markup, behavior, src]) => {
+          window.completed = [];
+          window.clicks = [];
+          window.completion = (...args) => completed.push(args);
+          document.body.insertAdjacentHTML('afterbegin', markup);
+          function play() {
+            const video = document.querySelector('video');
+            if (behavior === 'restricted') video.setAttribute('controlslist','nodownload');
+            for (const [key,value] of Object.entries({readyState:4,videoWidth:720,videoHeight:1280,
+                  played:{length:1},duration:10,currentSrc:src})) Object.defineProperty(video,key,{value});
+          }
+          if (behavior === 'playing') play();
+          document.addEventListener('click', event => {
+            event.preventDefault();
+            clicks.push(event.target.textContent.trim());
+            if (behavior === 'changed') history.replaceState({}, '', '/reel/other/');
+            if (behavior !== 'timeout') setTimeout(play, 210);
+          });
+        }""", [markup, behavior, IG_FILE])
+        page.evaluate('()=>{' + action + '\n}')
+        page.wait_for_function('completed.length > 0')
+        assert page.evaluate('clicks') == ['Continue on web'] * clicks, (native, markup)
+        completed = page.evaluate('completed')
+        if native:
+            result = dict(vortexSafari=1, page=REEL, state=expected)
+            if expected == 'ready':
+                result.update(url=IG_FILE, width=720, height=1280, duration=10)
+            assert completed == [[result]], completed
+        else:
+            assert completed == [[]], completed
+            url = page.evaluate("window.fixtureRoot?.querySelector('a')?.href || ''")
+            assert url == (IG_FILE if expected == 'ready' else ''), (expected, url)
+            assert page.evaluate('!!window.fixtureRoot') == (expected != 'changed')
+
+    button = '<div role="button"><span>Continue on web</span></div>'
+    check(button + '<button>Open Instagram</button><button>Sign up</button>', clicks=1, expected='ready')
+    check(button, 'playing', expected='ready')
+    check(button, 'changed', 1, 'changed')
+    check(button, 'restricted', 1, 'restricted')
+    check(button, 'timeout', 1)
+    check(button + button)
+    check('<button hidden>Continue on web</button><button>Continue as Alice</button>')
+    check('<a href="/accounts/login/">Continue on web</a>')
+    check('<form><button>Continue on web</button></form>')
+    check('<form id="login"></form><button form="login">Continue on web</button>')
+    check('<input type="password">' + button)
+
+def check_viewer_playback(page):
+    """The app may need one muted play() after the choice reveals a paused video."""
+    def evaluate(name):
+        js = re.search(rf'static let {name} = #"""(.*?)"""#', viewer, re.DOTALL)[1]
+        return page.evaluate(js)
+
+    page.goto(REEL)
+    page.evaluate("""src => {
+        const v = document.querySelector('video');
+        const button = document.createElement('button');
+        button.textContent = 'Continue on web';
+        button.onclick = () => {
+            button.remove();
+            const played = {length:0};
+            for (const [key, value] of Object.entries({currentSrc:src, readyState:4, videoWidth:720,
+                  videoHeight:1280, duration:10, played})) Object.defineProperty(v, key, {value});
+            window.starts = 0;
+            v.play = async () => { starts++; played.length = 1; };
+        };
+        document.body.prepend(button);
+    }""", IG_FILE)
+    assert evaluate('inspect')['state'] == 'idle'
+    assert evaluate('continueOnWeb')
+    assert not evaluate('continueOnWeb')
+    assert evaluate('inspect')['state'] == 'idle'
+    assert evaluate('playInline')
+    assert not evaluate('playInline')
+    assert page.evaluate("starts === 1 && document.querySelector('video').muted")
+    assert evaluate('inspect')['url'] == IG_FILE
+
 
 def main():
     requests = []
@@ -88,6 +183,10 @@ def main():
         assert not check(REEL, IG_FILE, restricted=True)['url']
         for site in ('https://www.facebook.com/login/','https://example.org/'):
             assert check(site, FILE) is None
+        for native in (False, True):
+            check_instagram(page, native)
+        check_viewer_playback(page)
+        print('WebKit Instagram recovery, single click, bounded wait and changed post checks passed', flush=True)
         assert not errors and not requests, (errors, requests)
         print('WebKit direct file, close, restrictions, login, unrelated hosts and no outgoing requests passed', flush=True)
         browser.close()

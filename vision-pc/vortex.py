@@ -33,7 +33,7 @@ from vortex_network import engine_for, validate_input
 from vortex_meta import meta_post
 from vortex_profiles import BrowserProfiles, ProfileError
 
-VORTEX_VERSION = '1.0.5'
+VORTEX_VERSION = '1.0.6'
 RETENTION_SECONDS = 5 * 86400
 MAX_BYTES = 2 * 1024**3
 ACCOUNT_BYTES = 10 * 1024**3
@@ -97,7 +97,7 @@ class VortexJobs:
                     or importlib.util.find_spec(module) is not None)
         engines = {name: bool(available(module)) for name, module in
                    (('yt-dlp', 'yt_dlp'), ('gallery-dl', 'gallery_dl'),
-                    ('instaloader', 'instaloader'), ('spotdl', 'spotdl'))}
+                    ('instaloader', 'instaloader'), ('spotdl', 'spotdl'), ('instagram-web', 'playwright'))}
         # Guarded built-in adapters work without optional native packages.
         engines.update({'page-media': True, 'instagram-direct': True})
         ffmpeg = Path(self.app.config.get('FFMPEG', ''))

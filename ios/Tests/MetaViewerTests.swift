@@ -3,6 +3,34 @@ import WebKit
 @testable import Vision
 
 final class MetaViewerTests: XCTestCase {
+    @MainActor
+    func testInstagramCheckStaysOnSamePostAndRequiresActiveDownloadIntent() throws {
+        let url = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/Ab_12/?igsh=secret"))
+        var record = DownloadRecord(uid: "alice", url: url, selection: .video, videoFormat: "mp4")
+        record.jobID = "test"
+        record.status = .failed
+        record.lastError = "The media website requires sign-in for this request."
+        let post = try XCTUnwrap(InstagramRecovery.candidate(record, uid: "alice"))
+        XCTAssertTrue(post.matchesInstagramPost(URL(string: "https://m.instagram.com/owner/reels/Ab_12/")))
+        for address in ["https://instagram.com/reel/ab_12/", "https://instagram.com/p/different/",
+                        "https://instagram.com/accounts/login/", "https://www.facebook.com/reel/Ab_12/",
+                        "https://instagram.com.invalid/reel/Ab_12/"] {
+            XCTAssertFalse(post.matchesInstagramPost(URL(string: address)))
+        }
+        XCTAssertNil(InstagramRecovery.candidate(record, uid: "bob"))
+        XCTAssertNil(MetaPost("https://instagram.com/p/Ab_12/?img_index=3", uid: "alice"))
+        record.mode = .audio
+        XCTAssertNil(InstagramRecovery.candidate(record, uid: "alice"))
+        record.mode = .video
+        record.status = .cancelled
+        XCTAssertNil(InstagramRecovery.candidate(record, uid: "alice"))
+        record.status = .failed
+        for failure in ["The source requires verification.", "DRM-protected, sign in.", "Rate limit", "Disk full.", "Sign in to your Vision account."] {
+            record.lastError = failure
+            XCTAssertNil(InstagramRecovery.candidate(record, uid: "alice"))
+        }
+    }
+
     func testSafariVideoAndPublicLookupAreMutuallyExclusive() throws {
         let page = try XCTUnwrap(URL(string: "https://m.facebook.com/watch/?v=46&fbclid=extra"))
         let file = "https://video.xx.fbcdn.net/v/abcd.mp4?oh=ab%2F12"

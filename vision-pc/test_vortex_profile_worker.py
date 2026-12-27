@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import vortex_worker as worker
+from vortex_adapters import ADAPTERS
 
 POST = 'https://www.facebook.com/share/v/abc123/'
 CDN = 'https://video.xx.fbcdn.net/v/test.mp4?oh=private%2Fexample&oe=FFFFFFFF&tag=sd'
@@ -42,6 +43,24 @@ class ProfileWorkerTests(unittest.TestCase):
         self.request['input'] = 'https://www.facebook.com/login/'
         self.assertEqual(self.invoke(), 1)
         self.session.get.assert_not_called()
+
+    def test_anonymous_browser_preserves_signed_url_and_existing_transfer_validation(self):
+        adapter = next(a for a in ADAPTERS if a.name == 'instagram-web')
+        post = 'https://www.instagram.com/reel/Example12/'
+        request = dict(self.request, input=post, profileMedia=False)
+        self.response.status_code = 206
+        self.response.headers = {'Content-Length': '20', 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 0-19/100'}
+        with patch('vortex_browser.public_instagram', return_value=(CDN, 10)) as resolve:
+            with self.assertRaises(worker.WorkerError):
+                adapter.run(request)
+            self.session.get.assert_called_once_with(CDN, allow_redirects=False, stream=True,
+                                                     timeout=(10, 25), headers={'Accept-Encoding': 'identity'})
+            self.response.iter_content.assert_not_called()
+            resolve.side_effect = RuntimeError('login')
+            with self.assertRaises(worker.SourceError) as failure:
+                adapter.run(request)
+            self.assertEqual(failure.exception.category, 'authentication')
+        self.assertNotIn(CDN, self.events.getvalue())
 
     def test_header_rejections_and_upstream_errors_stay_private(self):
         for status, headers in [

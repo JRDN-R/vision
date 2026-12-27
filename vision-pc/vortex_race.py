@@ -84,6 +84,10 @@ class Attempt:
         self.events = directory / 'events.jsonl'
         env = dict(os.environ, XDG_CACHE_HOME=str(directory / 'cache'), APPDATA=str(directory / 'cache'),
                    LOCALAPPDATA=str(directory / 'cache'), OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
+        if adapter.name == 'instagram-web':
+            # Playwright creates a temporary browser profile. Keep it inside
+            # the bounded job directory even on cancellation or forced exit.
+            env.update(TMPDIR=str(directory), TMP=str(directory), TEMP=str(directory))
         if adapter.name != 'spotdl':
             for key in list(env):
                 if key.startswith('VORTEX_SPOTIFY_'):
@@ -211,7 +215,12 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
     # Reserve time for EVERY inspection wave inside the HTTP worker's 180s
     # deadline. More recipes do not mean more simultaneous processes or no
     # chance for the last fallback to start.
-    inspection_timeout = min(120, 150 / math.ceil(len(selected) / MAX_INSPECTIONS))
+    fallback = next((a for a in selected if getattr(a, 'fallback', False)), None)
+    if fallback:
+        selected.remove(fallback)
+    # A browser starts only after all ordinary methods fail. Reserve one
+    # final slot inside the same job deadline, including on inspection.
+    inspection_timeout = min(120, (95 if fallback else 150) / max(1, math.ceil(len(selected) / MAX_INSPECTIONS)))
 
     download_timeout = 40 * 60
 
@@ -288,8 +297,9 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                                        not a.adapter.name.startswith('yt-dlp-twitter-')), reverse=True)
         if request['kind'] == 'inspect' and candidates:
             return promote(candidates[0])
-        emit(phase='Preparing download…', progress=None)
-        remaining_downloads = len(candidates)
+        if request['kind'] == 'download':
+            emit(phase='Preparing download…', progress=None)
+        remaining_downloads = len(candidates) + int(bool(fallback))
         while candidates:
             rank = quality_rank(candidates[0].result, request)
             cohort = [a for a in candidates if quality_rank(a.result, request) == rank]
@@ -329,6 +339,25 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                         emit(**progress)
                         pending[0].progress_event = None
                     time.sleep(.05)
+        # A public web choice can resolve a login-looking app promotion.
+        # It cannot remedy a verification challenge, DRM, or a policy limit.
+        if fallback and not any(a.category in {'drm', 'verification_required', 'rate_limited',
+                                               'duration_limit', 'file_size_limit', 'resource_limit',
+                                               'disk_limit', 'memory_limit', 'event_limit'} for a in attempts):
+            budget()
+            emit(phase='Checking Instagram on the web…', progress=None)
+            inspection_timeout = 60
+            download_timeout = max(1, 44 * 60 - (time.monotonic() - started) - 15)
+            attempt = start(fallback, request['kind'], '-' + request['kind'])
+            if attempt:
+                while not attempt.poll():
+                    budget()
+                    if attempt.progress_event:
+                        emit(**attempt.progress_event)
+                        attempt.progress_event = None
+                    time.sleep(.05)
+                if attempt.result:
+                    return promote(attempt)
         failed_downloads = [a for a in attempts if a.kind == 'download']
         failures = failed_downloads or attempts
         for category, message in (

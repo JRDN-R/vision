@@ -10,6 +10,23 @@ struct MetaPost: Identifiable {
     private static let facebook = ["facebook.com", "www.facebook.com", "m.facebook.com", "mbasic.facebook.com"]
     private static let instagram = ["instagram.com", "www.instagram.com", "m.instagram.com"]
 
+    // Compare the actual post, not a username, tracking query or the last
+    // component of an arbitrary redirect. A share token isn't a shortcode.
+    func matchesInstagramPost(_ page: URL?) -> Bool {
+        guard provider == "Instagram", let page, let host = Self.browserHost(page),
+              Self.instagram.contains(host) else { return false }
+        func identity(_ value: URL) -> String? {
+            let path = value.path
+            guard path.range(of: #"^/(?:accounts|challenge|checkpoint|consent|login|signup|auth|oauth|reg)(?:[./]|$)"#,
+                             options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+            if path.hasPrefix("/share/") { return path }
+            guard path.range(of: #"^/(?:[\w.]+/)?(?:reels?|p|tv)/[\w-]+/?$"#, options: .regularExpression) != nil else { return nil }
+            return value.lastPathComponent
+        }
+        guard let requested = identity(url) else { return false }
+        return requested == identity(page)
+    }
+
     static func browserHost(_ url: URL?) -> String? {
         guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.scheme?.lowercased() == "https", let host = parts.host?.lowercased(),
@@ -37,6 +54,8 @@ struct MetaPost: Identifiable {
         func matches(_ pattern: String) -> Bool { path.range(of: pattern, options: .regularExpression) != nil }
         var keep: [URLQueryItem] = []
         if Self.instagram.contains(host) {
+            // A specific carousel item cannot be replaced by the first Reel.
+            guard !(parts.queryItems ?? []).contains(where: { $0.name == "img_index" }) else { return nil }
             guard matches(#"^/(?:[\w.]+/)?(?:reels?|p|tv)/[\w-]+/?$"#) ||
                     matches(#"^/share/(?:reel/)?[\w-]+/?$"#) else { return nil }
         } else if host == "fb.watch" {
@@ -100,7 +119,7 @@ struct SafariPost {
            let height = result["height"] as? Int, height > 0 {
             video = Video(url: url, duration: duration, width: width, height: height)
             publicPost = nil
-            message = "\(width) × \(height) · \(Int(duration.rounded())) s\nSave only with permission. This video stays on your device until you choose a destination."
+            message = "\(width) × \(height) · \(Int(duration.rounded())) s\nSave only with permission. This video saves directly to Photos on this device."
             return
         }
         video = nil

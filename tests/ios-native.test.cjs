@@ -79,11 +79,12 @@ test('browser download keeps its expiring-ticket refresh guard after preparing a
  const handleStart=source.indexOf('function handleSaveFile(');
  const handle=source.slice(handleStart,source.indexOf("$('saveFile').onclick = handleSaveFile;",handleStart));
  const elements={saveFile:{},actionStatus:{},actionDialog:{open:true}},job={id:'a'.repeat(24),filename:'media.mp4'};let requests=0;
- const context={window:{},state:{actionId:job.id,actionEpoch:1,ticket:null},$:(id)=>elements[id],user:()=>({uid:'alice'}),getJob:()=>job,
+ const context={window:{},state:{actionId:job.id,actionEpoch:1,ticket:null},$:(id)=>elements[id],user:()=>({uid:'alice'}),getJob:()=>job,isAppleMobile:()=>true,
   request:async()=>{requests++;return {url:'https://server.example/media',expiresAt:Date.now()/1000+300};},
   jobPath:id=>'/vortex/jobs/'+id,validateTicketURL:(_job,ticket)=>new URL(ticket.url),expiryLabel:()=>'',seconds:value=>value*1000,Date,URL,Promise};
  vm.createContext(context);vm.runInContext(prepare+'\n'+handle,context);
  await context.prepareTicket(job,1);
+ assert.match(elements.actionStatus.textContent,/Save Video/);
  assert.equal(elements.saveFile.onclick,context.handleSaveFile);
  context.state.ticket.expiresAt=Date.now()/1000-1;
  let prevented=false;elements.saveFile.onclick({preventDefault(){prevented=true;}});

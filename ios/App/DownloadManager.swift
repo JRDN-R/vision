@@ -8,6 +8,7 @@ import UserNotifications
 final class DownloadManager: NSObject, ObservableObject {
     static let shared = DownloadManager()
     @Published private(set) var records: [DownloadRecord] = []
+    @Published private(set) var instagramRetries: [DownloadRecord] = []
     @Published var errorMessage: String?
     private var sessions: [String: URLSession] = [:]
     private var completions: [String: () -> Void] = [:]
@@ -18,6 +19,7 @@ final class DownloadManager: NSObject, ObservableObject {
     private var refreshing = false
     private var progressWriteTimes: [String: Date] = [:]
     private var recoveringArchives = Set<String>()
+    private let startedAt = Date()
 
     private override init() {
         super.init()
@@ -126,7 +128,13 @@ final class DownloadManager: NSObject, ObservableObject {
                     if (error as? VortexAPIError)?.statusCode == 401 { errorMessage = error.localizedDescription; break }
                 }
             }
-            for record in try DownloadStore.shared.records(uid: uid) where record.shouldRetryPhotoSave() {
+            // A shared link can finish in the extension. Only new downloads
+            // from this session can prompt on return, never restored history.
+            let videos = try DownloadStore.shared.records(uid: uid).filter { $0.shouldRetryPhotoSave() }
+            if NativeSession.currentUID == uid, videos.contains(where: { $0.createdAt >= startedAt }) {
+                await requestPhotoAccess()
+            }
+            for record in videos where NativeSession.currentUID == uid {
                 await saveToPhotos(record)
             }
             for record in try DownloadStore.shared.records(uid: uid) where record.canExport && record.completionNotificationPending == true && record.completionNotificationAt == nil {
@@ -242,6 +250,7 @@ final class DownloadManager: NSObject, ObservableObject {
         }
         await LiveActivityManager.shared.endAll(uid: uid)
         records = []
+        instagramRetries = []
     }
 
     func handleEvents(identifier: String, completion: @escaping () -> Void) {
@@ -309,14 +318,32 @@ final class DownloadManager: NSObject, ObservableObject {
         await LiveActivityManager.shared.reconcile()
         guard let uid = NativeSession.currentUID else { return }
         for record in (try? DownloadStore.shared.records(uid: uid)) ?? [] where record.needsFailureNotification {
+            if instagramRetries.contains(where: { $0.requestID == record.requestID }) { continue }
             await CompletionNotification.sendFailure(record)
         }
     }
 
     private func loadPublished() {
         do {
-            records = try NativeSession.currentUID.map { try DownloadStore.shared.records(uid: $0) } ?? []
+            let uid = NativeSession.currentUID
+            let next = try uid.map { try DownloadStore.shared.records(uid: $0) } ?? []
+            // Only an active request becoming a source failure can initiate a
+            // retry. Restoring download history must never start one.
+            let active = Set(records.filter { $0.status.isActive }.map(\.requestID))
+            let pending = Set(instagramRetries.map(\.requestID))
+            let checks = next.filter {
+                (active.contains($0.requestID) || pending.contains($0.requestID)) &&
+                InstagramRecovery.candidate($0, uid: uid) != nil
+            }
+            if checks != instagramRetries { instagramRetries = checks }
+            records = next
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    func finishInstagramRetry(_ record: DownloadRecord) {
+        instagramRetries.removeAll { $0.requestID == record.requestID }
+        loadPublished()
+        Task { await reconcileDownloadState() }
     }
 
     private func finishIfReady(_ identifier: String) {

@@ -1,0 +1,95 @@
+import SwiftUI
+
+/// The workspace gets a result, never a signed media URL. Only an explicit
+/// video download already in the local queue may proceed without another tap.
+@MainActor
+struct InstagramRecovery {
+    let model: MetaViewerModel
+    let record: DownloadRecord?
+    let reply: ((String) -> Void)?
+
+    init(post: MetaPost, record: DownloadRecord?, reply: ((String) -> Void)?) {
+        model = MetaViewerModel(post: post, automatic: true)
+        self.record = record
+        self.reply = reply
+        if let record {
+            model.onPhotoSaved = { asset in
+                _ = try? DownloadStore.shared.update(id: record.id) { item in
+                    guard item.uid == NativeSession.currentUID, item.jobID == record.jobID,
+                          item.status == .failed, item.retryAttempt == record.retryAttempt else { return }
+                    item.status = .saved
+                    item.phase = "Saved to Photos on this iPhone"
+                    item.savedAssetIdentifier = asset
+                    item.lastError = nil
+                }
+                Task { await DownloadManager.shared.refresh() }
+            }
+        }
+    }
+
+    static func candidate(_ item: DownloadRecord, uid: String?) -> MetaPost? {
+        guard item.uid == uid, item.mode == .video, item.status == .failed,
+              item.jobID != nil, item.localFilename == nil, item.savedAssetIdentifier == nil,
+              let reason = item.lastError?.lowercased(),
+              !["drm", "protected", "rate limit", "limiting requests", "vision account", "firebase", "verification", "captcha"].contains(where: reason.contains),
+              ["sign in", "sign-in", "signed-in", "signed in", "login", "log in", "log-in",
+               "authentication required", "did not return public media", "could not retrieve this media",
+               "no public media", "denied this server access"].contains(where: reason.contains),
+              let post = MetaPost(item.sourceURL, uid: item.uid), post.matchesInstagramPost(post.url) else { return nil }
+        return post
+    }
+}
+
+/// The WKWebView is attached behind the workspace so WebKit has a viewport.
+/// Interaction stays with Vortex. A real login must use the visible viewer.
+struct InstagramRecoveryBar: View {
+    @ObservedObject var model: MetaViewerModel
+    let record: DownloadRecord?
+    let finish: (String) -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var started = false
+    @State private var deadline = Date().addingTimeInterval(12)
+
+    var body: some View {
+        Group {
+            if model.busy || model.saveResult != nil || (model.video != nil && record == nil) {
+                VideoSaveControls(model: model, done: { finish(model.saveResult == .saved ? "saved" : "exported") },
+                                  cancel: { finish("cancelled") })
+            } else {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text("Checking Instagram on this iPhone…").font(.subheadline)
+                    Spacer()
+                    Button("Cancel") { finish("cancelled") }
+                }.padding().background(.regularMaterial)
+            }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                guard NativeSession.currentUID == model.post.uid else { finish("cancelled"); return }
+                if model.saveResult == .saved {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    finish("saved")
+                    return
+                }
+                if !model.busy && model.saveResult == nil {
+                    if let record {
+                        guard let current = try? DownloadStore.shared.record(id: record.id),
+                              current.jobID == record.jobID, current.retryAttempt == record.retryAttempt,
+                              current.status == .failed else { finish("cancelled"); return }
+                    }
+                    if model.error != nil || Date() >= deadline { finish("unavailable"); return }
+                }
+                await model.poll()
+                guard !Task.isCancelled, NativeSession.currentUID == model.post.uid else { return }
+                if !started, model.video != nil, !model.busy, model.saveResult == nil {
+                    started = true
+                    if record != nil { await model.downloadVideo() }
+                    else { deadline = Date().addingTimeInterval(60) }
+                }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
+    }
+}

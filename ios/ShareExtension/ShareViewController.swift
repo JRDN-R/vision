@@ -10,6 +10,8 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
     private let doneButton = UIButton(type: .system)
     private let retryButton = UIButton(type: .system)
     private let safariButton = UIButton(type: .system)
+    private let filesButton = UIButton(type: .system)
+    private var safariFile: (url: URL, uid: String)?
     private let localDownload = SafariVideoDownload()
     private var safariPost: SafariPost?
     private var retainedSessions: [URLSession] = []
@@ -45,7 +47,10 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
         safariButton.configuration = .filled()
         safariButton.addTarget(self, action: #selector(continueSafari), for: .touchUpInside)
         safariButton.isHidden = true
-        let stack = UIStackView(arrangedSubviews: [icon, headline, detail, spinner, safariButton, retryButton, doneButton])
+        filesButton.setTitle("Save to Files", for: .normal)
+        filesButton.addTarget(self, action: #selector(exportSafariFile), for: .touchUpInside)
+        filesButton.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [icon, headline, detail, spinner, safariButton, filesButton, retryButton, doneButton])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -123,12 +128,17 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
         spinner.stopAnimating()
         headline.text = post.provider + (post.video == nil ? " post" : " video")
         detail.text = post.message + (post.publicPost == nil ? "" : "\nA public lookup sends the post link to FUPCJ Server.")
-        safariButton.setTitle(post.video == nil ? "Try public lookup" : "Save to Files", for: .normal)
+        safariButton.setTitle(post.video == nil ? "Try public lookup" : "Save to Photos", for: .normal)
         safariButton.isHidden = post.video == nil && post.publicPost == nil
         doneButton.isHidden = false
     }
 
     @objc private func continueSafari() {
+        if safariFile != nil {
+            safariButton.isHidden = true
+            submissionTask = Task { @MainActor in await saveSafariVideo() }
+            return
+        }
         guard let post = safariPost else { return }
         safariPost = nil
         safariButton.isHidden = true
@@ -143,7 +153,7 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
         guard let video = post.video else { return }
         spinner.startAnimating()
         headline.text = "Saving video"
-        detail.text = "Keep this sheet open until you choose a destination."
+        detail.text = "Keep this sheet open while Vortex checks the video."
         doneButton.setTitle("Cancel", for: .normal)
         submissionTask = Task { @MainActor in
             do {
@@ -153,10 +163,8 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
                     if !Task.isCancelled { showError(NativeSessionError.accountChanged) }
                     return
                 }
-                spinner.stopAnimating()
-                let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
-                picker.delegate = self
-                present(picker, animated: true)
+                safariFile = (file, post.uid)
+                await saveSafariVideo()
             } catch {
                 guard !Task.isCancelled else { return }
                 localDownload.cancel()
@@ -168,8 +176,49 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
         }
     }
 
+    private func saveSafariVideo() async {
+        guard let file = safariFile, !Task.isCancelled else { return }
+        spinner.startAnimating()
+        headline.text = "Saving to Photos…"
+        detail.text = "Keep this sheet open."
+        filesButton.isHidden = true
+        doneButton.isHidden = true
+        let result = await VideoPhotos.saveLocal(file.url) { NativeSession.currentUID == file.uid }
+        guard !Task.isCancelled else { return }
+        spinner.stopAnimating()
+        doneButton.setTitle("Done", for: .normal)
+        doneButton.isHidden = false
+        guard let result, NativeSession.currentUID == file.uid else {
+            localDownload.cancel()
+            safariFile = nil
+            showError(NativeSessionError.accountChanged)
+            return
+        }
+        if result == .saved {
+            localDownload.cancel()
+            safariFile = nil
+            headline.text = result.message
+            detail.text = "You can close this sheet."
+            return
+        }
+        headline.text = "Video downloaded"
+        detail.text = result == .needsAccess ? "Enable Photos saving in Vision’s iPhone settings, then retry." : result.message
+        safariButton.setTitle("Retry Photos", for: .normal)
+        safariButton.isHidden = result == .restricted
+        filesButton.isHidden = false
+    }
+
+    @objc private func exportSafariFile() {
+        guard let file = safariFile, file.uid == NativeSession.currentUID else {
+            showError(NativeSessionError.accountChanged)
+            return
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [file.url], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish() }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
 
     @MainActor
     private func submit(uid: String) async throws {
@@ -276,6 +325,7 @@ final class ShareViewController: UIViewController, UIDocumentPickerDelegate {
         submissionTask?.cancel()
         localDownload.cancel()
         safariPost = nil
+        safariFile = nil
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 }

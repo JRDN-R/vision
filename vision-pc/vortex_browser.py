@@ -1,4 +1,4 @@
-"""Opt-in Meta browser for a single paired user. No credential export or general browsing."""
+"""Vortex Meta playback. Paired profiles and anonymous recovery never share a browser."""
 from __future__ import annotations
 
 import base64
@@ -50,6 +50,11 @@ def _same_post(requested, current):
     short = urlsplit(before[1])
     if short.hostname == 'fb.watch' or short.path.startswith('/share/'):
         return True
+    if before[0] == 'instagram':
+        # Instagram can add the account name or switch /p/ to /reel/. Keep
+        # the case-sensitive shortcode, never a feed or a second share link.
+        return (not urlsplit(after[1]).path.startswith('/share/')
+                and short.path.rstrip('/').split('/')[-1] == urlsplit(after[1]).path.rstrip('/').split('/')[-1])
     if _identity(before[1]):
         return _identity(before[1]) == _identity(after[1])
     actual = urlsplit(after[1])
@@ -70,10 +75,50 @@ def _matches_file(url, video_id, duration):
         return False
 
 
+# Check only the optional app promotion on the already verified Instagram post.
+# Never click other links, dialog actions, or login/verification controls. A
+# single evaluation checks identity, visibility and hit-testing before acting.
+_CONTINUE_ON_WEB = r"""({page, attempted}) => {
+  if (location.href !== page || window !== top) return 'wait';
+  if (document.querySelector('input[type=password],input[autocomplete="one-time-code"],iframe[src*="captcha" i]'))
+    return 'login';
+  const text = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  for (const modal of document.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"]')) {
+    if (!modal.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+    const message = text(modal.innerText);
+    if (/\b(log in to|sign in to|verification code|confirm your identity)\b/.test(message)) return 'login';
+    if (/\b(allow cookies|cookie consent)\b/.test(message)) return 'blocked';
+  }
+  const label = 'continue on web';
+  const matches = Array.from(document.querySelectorAll('button,a[href],[role="button"],[role="link"]'))
+    .filter(el => {
+      if (el.form || el.closest('form,[form],[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"]') ||
+          el.matches(':disabled') || el.hasAttribute('download') ||
+          !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
+      const title = text(el.innerText), aria = text(el.getAttribute('aria-label'));
+      if ((title || aria) !== label || (aria && aria !== label)) return false;
+      const box = el.getBoundingClientRect();
+      if (!box.width || !box.height) return false;
+      const hit = document.elementFromPoint(box.left + box.width/2, box.top + box.height/2);
+      return hit && el.contains(hit);
+    });
+  if (!matches.length) return 'absent';
+  if (attempted || matches.length !== 1) return 'wait';
+  const button = matches[0], link = button.closest('a');
+  if (link) {
+    const dest = new URL(link.href, page);
+    if ((link.target && link.target !== '_self') || dest.origin !== location.origin || dest.searchParams.has('img_index') ||
+        dest.username || dest.password || dest.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, ''))
+      return 'wait';
+  }
+  button.click();
+  return 'clicked';
+}"""
+
 # The post can have other videos preloaded. Require one visible, unrestricted player.
-# Play muted to permit ordinary inline playback. Never click arbitrary page buttons.
+# Play muted to permit ordinary inline playback.
 _PLAYER = """() => {
-  if (document.querySelector('input[type=password]')) return {login:true};
+  if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return {login:true};
   const visible = Array.from(document.querySelectorAll('video')).filter(v => {
     const b = v.getBoundingClientRect();
     return !v.error && v.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
@@ -107,6 +152,12 @@ def _pick(player, post, observed):
         raise RuntimeError('login')
     if player.get('blocked'):
         raise RuntimeError('unavailable')
+    requested = meta_post(post)
+    if requested and requested[0] == 'instagram':
+        canonical, link = player.get('canonical'), player.get('link')
+        if ((canonical and not _same_post(post, canonical)) or
+                (meta_post(link) and not _same_post(post, link))):
+            raise RuntimeError('unavailable')
     src = player['src']
     if media_url(src):
         return src
@@ -115,7 +166,7 @@ def _pick(player, post, observed):
     candidates = {url for url in player['sources'] if media_url(url)}
     # On a fresh post page, accept only an exact canonical page match. A share
     # redirect or stale social preview must never identify another clip.
-    if not candidates and meta_post(post) and meta_post(player.get('canonical')) == meta_post(post):
+    if not candidates and requested and meta_post(player.get('canonical')) == requested:
         candidates = {url for url in player.get('files', []) if media_url(url)}
     if not candidates:
         video_id = _identity(post)
@@ -126,7 +177,7 @@ def _pick(player, post, observed):
     return candidates.pop() if len(candidates) == 1 else ''
 
 
-def _play(page, provider, post):
+def _play(page, provider, post, *, with_duration=False):
     observed = set()
 
     def observe(response):
@@ -142,6 +193,7 @@ def _play(page, provider, post):
     page.goto(post, wait_until='domcontentloaded', timeout=18000)
     deadline = time.monotonic() + 12
     pinned = None
+    attempted = False
     while time.monotonic() < deadline:
         current = page.url
         if _AUTH.match(urlsplit(current).path):
@@ -150,14 +202,28 @@ def _play(page, provider, post):
             raise RuntimeError('unavailable')
         if '/share/' not in urlsplit(current).path and urlsplit(current).hostname != 'fb.watch':
             pinned = current
-        result = _pick(page.evaluate(_PLAYER), current, observed)
+        if provider == 'instagram' and pinned:
+            action = page.evaluate(_CONTINUE_ON_WEB, {'page': current, 'attempted': attempted})
+            if action == 'login':
+                raise RuntimeError('login')
+            if action == 'blocked':
+                raise RuntimeError('unavailable')
+            if action in ('clicked', 'wait'):
+                if action == 'clicked':
+                    attempted = True
+                    observed.clear()
+                page.wait_for_timeout(350)
+                continue
+        player = page.evaluate(_PLAYER)
+        result = _pick(player, current, observed)
         if result and page.url == current:
-            return result
+            return (result, player['duration']) if with_duration else result
         page.wait_for_timeout(350)
     raise RuntimeError('unavailable')
 
 
 def _guard(context, page, provider):
+    from playwright.sync_api import Error
     context.on('page', lambda popup: popup.close())
     context.route_web_socket('**/*', lambda socket: socket.close())
 
@@ -176,13 +242,58 @@ def _guard(context, page, provider):
 
     def check(event):
         allowed = _allowed(event['request']['url'], provider, event['resourceType'] == 'Document')
-        if allowed:
-            session.send('Fetch.continueRequest', {'requestId': event['requestId']})
-        else:
-            session.send('Fetch.failRequest', {'requestId': event['requestId'], 'errorReason': 'BlockedByClient'})
+        try:
+            if allowed:
+                session.send('Fetch.continueRequest', {'requestId': event['requestId']})
+            else:
+                session.send('Fetch.failRequest', {'requestId': event['requestId'], 'errorReason': 'BlockedByClient'})
+        except Error:
+            if not page.is_closed():
+                raise
 
     session.on('Fetch.requestPaused', check)
     session.send('Fetch.enable', {'patterns': [{'urlPattern': '*', 'requestStage': 'Request'}]})
+
+
+def _instagram_upstream(authority):
+    # Chromium has its own sockets. Enforce our public DNS and connected-IP
+    # checks at CONNECT time as well as guarding redirects inside the page.
+    from vortex_egress import connect_public
+    if not re.fullmatch(r'(?:[a-z0-9-]+\.)*(?:instagram\.com|cdninstagram\.com|fbcdn\.net):443', authority):
+        raise ValueError('invalid_destination')
+    return connect_public(authority)
+
+
+def public_instagram(playwright, post):
+    """One anonymous, sandboxed mobile tab. Never open a user profile here."""
+    from vortex_egress import Handler, Server
+    if meta_post(post) != ('instagram', post) or urlsplit(post).path.startswith('/share/'):
+        raise RuntimeError('unavailable')
+
+    class InstagramHandler(Handler):
+        connect_upstream = staticmethod(_instagram_upstream)
+
+    channel = 'msedge' if os.name == 'nt' else 'chrome' if sys.platform == 'darwin' else None
+    with Server(('127.0.0.1', 0), InstagramHandler) as relay:
+        thread = threading.Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        try:
+            engine = playwright.chromium.launch(
+                channel=channel, headless=True, chromium_sandbox=True, timeout=8000,
+                proxy={'server': f'http://127.0.0.1:{relay.server_address[1]}', 'bypass': '<-loopback>'},
+                args=['--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND',
+                      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+            try:
+                context = engine.new_context(**playwright.devices['Pixel 5'], locale='en-US',
+                                             accept_downloads=False, service_workers='block')
+                page = context.new_page()
+                _guard(context, page, 'instagram')
+                return _play(page, 'instagram', post, with_duration=True)
+            finally:
+                engine.close()
+        finally:
+            relay.shutdown()
+            thread.join()
 
 
 def _sign_in(page, provider):

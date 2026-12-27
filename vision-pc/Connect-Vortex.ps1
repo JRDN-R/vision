@@ -5,11 +5,12 @@ the helper for this user and opens Edge. Only -StartAtLogon adds a shortcut.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Pair','Start','Stop','Remove')]
+    [ValidateSet('Pair','Update','Start','Stop','Remove')]
     [string]$Action = 'Pair',
     [switch]$StartAtLogon,
     [ValidatePattern('^(main|[0-9a-fA-F]{40})$')]
-    [string]$SourceRef = 'main'
+    [string]$SourceRef = 'main',
+    [string]$SourceDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,14 @@ function Install-VortexHelper {
         $Files = @('vortex_profile_agent.py','vortex_meta.py','vortex_browser.py')
         foreach ($Name in $Files) {
             $Path = Join-Path $Stage $Name
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/JRDN-R/vision/$SourceRef/vision-pc/$Name" -UseBasicParsing -OutFile $Path -TimeoutSec 60
+            if ($SourceDirectory) {
+                $SourceFile = Join-Path $SourceDirectory $Name
+                if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) { throw "Packaged helper source is incomplete: $Name" }
+                if ((Get-Item -LiteralPath $SourceFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked source: $Name" }
+                Copy-Item -LiteralPath $SourceFile -Destination $Path
+            } else {
+                Invoke-WebRequest -Uri "https://raw.githubusercontent.com/JRDN-R/vision/$SourceRef/vision-pc/$Name" -UseBasicParsing -OutFile $Path -TimeoutSec 60
+            }
             & $Python -I -m py_compile $Path
             if ($LASTEXITCODE -ne 0) { throw "Could not validate $Name." }
         }
@@ -87,7 +95,7 @@ try {
         return
     }
     if ($Action -ne 'Start') { Stop-VortexHelper }
-    if ($Action -eq 'Pair') { Install-VortexHelper }
+    if ($Action -in @('Pair','Update')) { Install-VortexHelper }
     if (-not (Test-Path -LiteralPath $Agent) -or -not (Test-Path -LiteralPath $Pythonw)) { throw 'Run Connect-Vortex.ps1 -Action Pair first.' }
     if ($Action -eq 'Remove') {
         & $Python $Agent forget

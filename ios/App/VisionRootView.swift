@@ -29,6 +29,10 @@ struct VisionRootView: View {
 
     var body: some View {
         ZStack {
+            if let check = web.instagram {
+                PostBrowser(model: check.model).id(check.model.post.id)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
             Color(red: 0.06, green: 0.08, blue: 0.07).ignoresSafeArea()
             // The original website owns the logo, left menus, account UI and
             // Vision/Venture/Vortex navigation. No replacement native tab bar.
@@ -68,6 +72,14 @@ struct VisionRootView: View {
                 }.padding(.top, 6).allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let check = web.instagram {
+                InstagramRecoveryBar(model: check.model, record: check.record) { result in
+                    guard web.instagram?.model === check.model else { return }
+                    web.endInstagramCheck(result)
+                }.id(check.model.post.id)
+            }
+        }
         .tint(green)
         .task {
             vision.navigateWorkspace = switchWorkspace
@@ -102,6 +114,11 @@ struct VisionRootView: View {
             Button("OK") { web.errorMessage = nil; downloads.errorMessage = nil }
         } message: { Text(web.errorMessage ?? downloads.errorMessage ?? "") }
         .onChange(of: downloads.records) { _, _ in offerAudioExport() }
+        .onChange(of: downloads.instagramRetries) { _, _ in checkNextInstagramPost() }
+        .onChange(of: web.instagram?.model.post.id) { _, _ in checkNextInstagramPost() }
+        .onChange(of: web.privatePost?.id) { _, _ in checkNextInstagramPost() }
+        .onChange(of: web.showingSettings) { _, _ in checkNextInstagramPost() }
+        .onChange(of: export?.id) { _, _ in checkNextInstagramPost() }
         .onChange(of: web.exportURL) { _, url in if let url { export = ExportItem(url: url); web.exportURL = nil } }
         .onChange(of: web.email) { _, _ in urlText = "" }
         .onChange(of: inVortex) { _, _ in updateRecoveryActivity() }
@@ -133,17 +150,28 @@ struct VisionRootView: View {
             UIApplication.shared.open(photos, options: [:]) { opened in
                 if !opened { Task { @MainActor in web.openDownloads() } }
             }
-        } else if record.canExport { offer(record) }
+        } else if record.mode == .video { web.openDownloads() }
+        else if record.canExport { offer(record) }
         else { web.openDownloads() }
     }
 
     private func updateRecoveryActivity() {
         vision.setRecoveryActive(scenePhase == .active && !inVortex)
         vortex.setRecoveryActive(scenePhase == .active && inVortex)
+        checkNextInstagramPost()
+    }
+
+    private func checkNextInstagramPost() {
+        guard scenePhase == .active, web.instagram == nil, web.privatePost == nil,
+              !web.showingSettings, export == nil, let item = downloads.instagramRetries.first,
+              let post = InstagramRecovery.candidate(item, uid: NativeSession.currentUID) else { return }
+        web.startInstagramCheck(post, record: item)
     }
 
     private func switchWorkspace(_ url: URL) {
         let targetVortex = AppConfiguration.isVortexPage(url)
+        if web.instagram?.record != nil || web.instagram?.model.busy == true || web.instagram?.model.saveResult != nil { return }
+        web.endInstagramCheck()
         web.webView.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(media => media.pause());", completionHandler: nil)
         inVortex = targetVortex
         (targetVortex ? vortex : vision).selectWorkspace(url)
@@ -269,7 +297,14 @@ struct VisionRootView: View {
                 Section("Shared links") {
                     Picker("Video format", selection: $videoFormat) { Text("MP4").tag("mp4"); Text("MOV").tag("mov") }
                     Text("Balanced video quality. Audio links use M4A and ask where to save in Files when you open Vision.").font(.footnote).foregroundStyle(.secondary)
-                    Button("Enable Photos saving") { Task { await downloads.requestPhotoAccess() } }
+                    switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+                    case .notDetermined:
+                        Button("Enable Photos saving") { Task { await downloads.requestPhotoAccess() } }
+                    case .authorized, .limited:
+                        Label("Videos save automatically to Photos", systemImage: "checkmark.circle")
+                    default:
+                        Text("To save videos automatically, allow Vision to add to Photos in iOS Settings.")
+                    }
                     Button("Open iOS app settings") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
                 }
                 Section("Progress") {
@@ -289,7 +324,7 @@ struct VisionRootView: View {
         catch { downloads.errorMessage = error.localizedDescription }
     }
     private func offerAudioExport() {
-        guard scenePhase == .active, export == nil, !web.showingSettings, web.privatePost == nil else { return }
+        guard scenePhase == .active, export == nil, !web.showingSettings, web.privatePost == nil, web.instagram == nil else { return }
         if let item = downloads.records.first(where: { $0.uid == NativeSession.currentUID && $0.status == .ready && $0.mode == .audio && $0.canExport && !offered.contains($0.id) }) { offer(item) }
     }
 }

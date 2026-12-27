@@ -14,6 +14,24 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     @Published var showingDownloads = false
     @Published var showingSettings = false
     @Published var privatePost: MetaPost?
+    @Published private(set) var instagram: InstagramRecovery?
+
+    func startInstagramCheck(_ post: MetaPost, record: DownloadRecord? = nil, reply: ((String) -> Void)? = nil) {
+        guard recoveryActive, privatePost == nil, instagram == nil, !showingSettings,
+              NativeSession.currentUID == post.uid, post.matchesInstagramPost(post.url) else {
+            reply?("unavailable")
+            return
+        }
+        instagram = InstagramRecovery(post: post, record: record, reply: reply)
+    }
+
+    func endInstagramCheck(_ result: String = "cancelled") {
+        guard let previous = instagram else { return }
+        instagram = nil
+        previous.model.close()
+        if let record = previous.record { DownloadManager.shared.finishInstagramRetry(record) }
+        previous.reply?(result)
+    }
     private let google = GoogleSignIn()
     private var authenticating = false
     private var downloadURLs: [ObjectIdentifier: URL] = [:]
@@ -125,7 +143,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         let generation = navigationGeneration
         Task { [weak self] in
             guard let self else { return }
-            let data = await WorkspaceCache.shared.cached(vortex: self.isVortex)
+            let data = await WorkspaceCache.shared.workspace(vortex: self.isVortex)
             guard generation == self.navigationGeneration else { return }
             if let data {
                 let response = URLResponse(url: url, mimeType: "text/html", expectedContentLength: data.count, textEncodingName: "utf-8")
@@ -195,6 +213,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
 
     func signOut() async {
         let oldUID = NativeSession.currentUID
+        endInstagramCheck()
         privatePost = nil
         await AccountNotifications.shared.unregister()
         do {
@@ -224,6 +243,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         case "sessionError": errorMessage = "Your sign-in could not be shared with Vortex. Reconnect in Vision."; replyHandler(true, nil)
         case "session":
             if body["signedIn"] as? Bool != true {
+                endInstagramCheck()
                 privatePost = nil
                 let oldUID = NativeSession.currentUID
                 Task {
@@ -246,7 +266,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                           expires.isFinite, expires > Date().timeIntervalSince1970 - 60 else { throw NativeSessionError.invalidResponse }
                     let email = body["email"] as? String ?? ""
                     try NativeSession.save(FirebaseCredentials(uid: uid, email: email, idToken: token, refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: expires)))
-                    if oldUID != uid { privatePost = nil }
+                    if oldUID != uid { privatePost = nil; endInstagramCheck() }
                     self.email = email
                     Task { await AccountNotifications.shared.refresh() }
                     if let oldUID, oldUID != uid { Task { await DownloadManager.shared.signOut(uid: oldUID) } }
@@ -257,11 +277,29 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
                 }
                 replyHandler(true, nil)
             } catch { errorMessage = error.localizedDescription; replyHandler(nil, error.localizedDescription) }
+        case "checkInstagramPost":
+            // No signed URL or browser session is ever returned to JavaScript.
+            // A web lookup can only offer a save. Automatic saving is tied
+            // to an existing native download record, never a bridge flag.
+            guard isVortex, let uid = NativeSession.currentUID,
+                  let raw = body["url"] as? String, let post = MetaPost(raw, uid: uid) else {
+                replyHandler("unavailable", nil); return
+            }
+            startInstagramCheck(post) { result in replyHandler(result, nil) }
+        case "cancelInstagramCheck":
+            if instagram?.record == nil, instagram?.model.busy == false, instagram?.model.saveResult == nil {
+                endInstagramCheck()
+            }
+            replyHandler(true, nil)
         case "vortexPost":
             guard privatePost == nil, let uid = NativeSession.currentUID,
                   let raw = body["url"] as? String, let post = MetaPost(raw, uid: uid) else {
                 replyHandler(nil, "Open a Facebook or Instagram post while signed in to Vision."); return
             }
+            if instagram?.model.busy == true || instagram?.model.saveResult != nil {
+                replyHandler(nil, "Finish the current video first."); return
+            }
+            endInstagramCheck()
             privatePost = post
             replyHandler(true, nil)
         case "vortexJob":
@@ -279,6 +317,7 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if instagram?.record == nil, instagram?.model.busy == false { endInstagramCheck() }
         activeNavigation = navigation
         beginLoading()
     }

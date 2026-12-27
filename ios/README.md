@@ -132,12 +132,21 @@ FUPCJ's existing Vortex retention policy still applies to server copies.
 
 ## Private Facebook videos and Instagram reels
 
+After a failed Instagram lookup, Vision 1.1.3 checks the same post in a
+temporary browser behind Vortex for up to 12 seconds. It tries **Continue on
+web** once if Instagram offers it. Keep Vision open for this step. A lookup
+offers **Save to Photos** for a single playable file. If you already requested
+a video download, Vortex saves the recovered video automatically. The local
+copy uses the available source quality. Cancel stops the check. A true login
+or verification prompt still needs your attention.
+
 In **iPhone downloads**, paste a post link and tap **Open Facebook privately** or
 **Open Instagram privately**. This path opens the post directly on the phone
-without submitting the URL to FUPCJ Server. Sign in on the provider's page and
-play the intended video. When the viewer offers **Download**, check its duration
-and dimensions, tap the button and choose a destination in Files. Keep the
-viewer open through the save. Only save videos you have permission to copy.
+without submitting the URL to FUPCJ Server. Sign in if asked and play the
+intended video. Check its duration and dimensions and tap **Save to Photos**.
+Allow Vision to add to Photos when prompted. Keep the viewer open until it
+confirms the save. If Photos cannot import the video, use **Retry Photos** or
+**Save to Files** before closing. Only save videos you have permission to copy.
 
 ### Safari on iPhone
 
@@ -161,7 +170,8 @@ An expired link, a protected player or a segmented stream may prevent saving.
 **With an active Vision installation**, two additional options are available.
 Expand **Have the installed Vision app?** and choose **Open in Vision for iPhone**
 to prefill Downloads, then tap **Open privately** for the provider. Or choose
-**Share → Vortex** on the playing post and tap **Save to Files** in the extension.
+**Share → Vortex** on the playing post and tap **Save to Photos** in the extension.
+Enable Photos saving in Vision first. The extension can use an existing grant.
 The extension can use a signed media address but does not receive Safari cookies.
 If the file also needs the browser login, use the private viewer in Vision.
 
@@ -173,10 +183,10 @@ video and then tap **Apply** to import it through the usual upload pipeline.
 The website alone can open a post in another tab, where the provider controls
 the available download options.
 
-This requires the updated iPhone app. Build and install the iOS update and
-publish the matching web sources for the prompts. Existing working Vortex
-installations require no Windows update or Meta developer application for this
-feature. A separate, nonpersistent WebKit window handles login and transfer.
+The app includes a matching Vortex page for devices with an older web cache.
+The [Windows processor update](../vision-pc/VORTEX.md#instagram-playback-recovery)
+enables the same public fallback for standalone web users. A separate,
+nonpersistent WebKit window handles login and transfer on iPhone.
 It does not share Browser Plus or Safari sessions. Closing the window discards
 the session. The native download does not put the playback URL or file in the
 server queue, project, or download history.

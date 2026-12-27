@@ -54,6 +54,7 @@ function vortexPost(input) {
   const facebook = /^(?:www\.|m\.|mbasic\.)?facebook\.com$/.test(host);
   const clean = new URL('https://' + host + path);
   if (instagram) {
+    if (url.searchParams.has('img_index')) return null;
     if (!/^\/(?:[\w.]+\/)?(?:reels?|p|tv)\/[\w-]+\/?$/.test(path) &&
         !/^\/share\/(?:reel\/)?[\w-]+\/?$/.test(path)) return null;
   } else if (host === 'fb.watch') {

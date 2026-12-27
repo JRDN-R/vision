@@ -25,6 +25,7 @@ class Adapter:
     platforms: tuple = ()
     service: bool = False
     inspection_download: bool = False
+    fallback: bool = False
 
     def compatible(self, value):
         name = platform(value)
@@ -39,6 +40,9 @@ class Adapter:
             return name not in ('spotify', 'youtube') and value.startswith(('https://', 'http://'))
         if self.name == 'instaloader':
             return instagram_shortcode(value) is not None
+        if self.name == 'instagram-web':
+            from vortex_meta import meta_post
+            return bool(instagram_shortcode(value) and meta_post(value))
         return name in self.platforms
 
     def configured(self, request):
@@ -55,12 +59,23 @@ class Adapter:
         except (ValueError, TypeError):
             return False
 
-    def run(self, request):
+    def run(self, request, *, playwright=None):
         import requests
         import vortex_worker as worker
         try:
             if self.name == 'instagram-direct':
                 return run_instagram_direct(request)
+            if self.name == 'instagram-web':
+                from vortex_browser import public_instagram
+                from vortex_meta import meta_post
+                post = meta_post(request['input'])[1]
+                try:
+                    url, duration = public_instagram(playwright, post)
+                except Exception as exc:
+                    if type(exc) is RuntimeError and str(exc) == 'login':
+                        raise worker.SourceError('Instagram requires sign-in.', category='authentication') from None
+                    raise worker.SourceError('Instagram did not return a playable video.') from None
+                return worker.browser_artifact(dict(request, input=post), url, duration)
             if self.name == 'yt-dlp':
                 return worker.run_ytdlp(request)
             if self.name.startswith('yt-dlp-twitter-'):
@@ -119,6 +134,7 @@ ADAPTERS = (
     Adapter('yt-dlp-twitter-syndication', 'yt_dlp', ('twitter',)),
     Adapter('yt-dlp-twitter-legacy', 'yt_dlp', ('twitter',)),
     Adapter('instaloader', 'instaloader', ('instagram',), inspection_download=True),
+    Adapter('instagram-web', 'playwright', ('instagram',), fallback=True),
     Adapter('page-media', inspection_download=True),
     Adapter('fxembed', platforms=('twitter',), service=True, inspection_download=True),
     Adapter('spotdl', 'spotdl', ('spotify',)),

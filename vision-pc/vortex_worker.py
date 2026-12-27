@@ -1086,17 +1086,18 @@ def verify_result(result, request):
     return result
 
 
-def run_profile_media(request, url):
-    """Consume a short-lived media address without handing it to public extractors."""
+def browser_artifact(request, url, duration=None):
+    """Consume a short-lived media address without handing it to other extractors."""
     import requests
     from vortex_adapters import copy_stream, finish_artifact
     from vortex_meta import media_url, meta_post
-    from vortex_race import public_result
 
     post = meta_post(request.get('input'))
-    if (request.get('profileMedia') is not True or request.get('kind') not in ('inspect', 'download')
+    if (request.get('kind') not in ('inspect', 'download')
             or not post or post[1] != request['input'] or not url or media_url(url) != url):
         raise WorkerError('Invalid browser video.')
+    if duration and duration >= int(request.get('maxDuration', DEFAULT_MAX_DURATION)):
+        raise DurationLimitError(request.get('maxDuration', DEFAULT_MAX_DURATION))
 
     artifact = Path(request['directory']) / 'source.mp4'
     limit = int(request['maxBytes'])
@@ -1121,10 +1122,17 @@ def run_profile_media(request, url):
             raise WorkerError('Invalid browser video.')
     provider = post[0].capitalize()
     media = dict(title=provider + ' video', url=post[1], source=provider,
-                 mediaType='video', quality=request['quality'], ext='mp4')
-    result = verify_result(finish_artifact(artifact, media, request), request)
+                 mediaType='video', quality=request['quality'], ext='mp4', duration=duration)
+    return finish_artifact(artifact, media, request)
+
+
+def run_profile_media(request, url):
+    from vortex_race import public_result
+    if request.get('profileMedia') is not True:
+        raise WorkerError('Invalid browser video.')
+    result = verify_result(browser_artifact(request, url), request)
     if request['kind'] == 'inspect':
-        (artifact.parent / result.pop('filename')).unlink()
+        (Path(request['directory']) / result.pop('filename')).unlink()
     return public_result(result)
 
 
@@ -1162,13 +1170,21 @@ def main():
         # signed query strings. JSON events retain a dedicated original stream.
         logging.disable(logging.CRITICAL)
         from vortex_network import install_network_guard
-        install_network_guard()
         request = json.loads(Path(args.request).read_text(encoding="utf-8"))
         if request.get("packagesPath"):
             # Only the supervisor supplies this configuration path. It points
             # to optional engines isolated from Vision's core dependencies.
             sys.path.insert(0, str(Path(request["packagesPath"]).resolve()))
-        with open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stdout(null), contextlib.redirect_stderr(null):
+        with (open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stdout(null),
+              contextlib.redirect_stderr(null), contextlib.ExitStack() as stack):
+            playwright = None
+            if args.adapter == 'instagram-web' and not request.get('profileMedia'):
+                # Bootstrap the local driver before guarding sockets. Windows
+                # asyncio uses a loopback socket pair for its wakeup pipe.
+                # No browser or page is opened until both guards are active.
+                from playwright.sync_api import sync_playwright
+                playwright = stack.enter_context(sync_playwright())
+            install_network_guard()
             if request.get('profileMedia') is True:
                 # Never include signed links in the command line, request.json,
                 # event stream, or generic provider failure messages.
@@ -1187,7 +1203,7 @@ def main():
                 adapter = next(a for a in ADAPTERS if a.name == args.adapter)
                 if not adapter.compatible(request['input']) or not adapter.configured(request):
                     raise WorkerError('This source is unavailable.')
-                emit(**verify_result(adapter.run(request), request))
+                emit(**verify_result(adapter.run(request, playwright=playwright), request))
             else:
                 emit(**run(request))
         return 0

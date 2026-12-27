@@ -56,17 +56,19 @@ def write_plist(path: Path, value: dict) -> None:
 
 
 def safari_script() -> str:
-    """Reuse the private viewer's exact player selection and file checks."""
+    """Use the same Instagram choice, player selection and file checks as the viewer."""
     source = (IOS / "App/MetaPlayback.swift").read_text(encoding="utf-8")
-    probe = re.search(r'static let inspect = #"""(.*?)"""#', source, re.DOTALL)
     template = (IOS / "ShareExtension/Safari.js").read_text(encoding="utf-8")
-    marker = "__VORTEX_PLAYBACK_INSPECT__"
     # The active page can be marked hidden behind Safari's Share sheet.
     # Preserve the main-frame, origin, player visibility and protection checks.
     hidden = "document.hidden || "
-    if not probe or probe[1].count(hidden) != 1 or template.count(marker) != 1:
-        raise ValueError("Check the Safari share template and MetaPlayback.inspect before building")
-    return template.replace(marker, probe[1].replace(hidden, "").strip())
+    for name, marker in (("inspect", "__VORTEX_PLAYBACK_INSPECT__"),
+                         ("continueOnWeb", "__VORTEX_CONTINUE_ON_WEB__")):
+        probe = re.search(rf'static let {name} = #"""(.*?)"""#', source, re.DOTALL)
+        if not probe or probe[1].count(hidden) != 1 or template.count(marker) != 1:
+            raise ValueError(f"Check the Safari share template and MetaPlayback.{name} before building")
+        template = template.replace(marker, probe[1].replace(hidden, "").strip())
+    return template
 
 
 def https_url(value: str) -> str:
@@ -283,11 +285,20 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
     asset_ref = add("File:Assets", "PBXFileReference", lastKnownFileType="folder.assetcatalog", path="Generated/Assets.xcassets", sourceTree="<group>")
     privacy_ref = add("File:Privacy", "PBXFileReference", lastKnownFileType="text.xml", path="Generated/PrivacyInfo.xcprivacy", sourceTree="<group>")
     safari_ref = add("File:Safari", "PBXFileReference", lastKnownFileType="sourcecode.javascript", path="Generated/VortexSafari.js", sourceTree="<group>")
+    # Include the matching public workspace for phones whose last disk cache
+    # predates the Instagram bridge. Custom hosts keep serving their own page.
+    bundled = REPO / "vortex/offline.html"
+    offline_ref = None
+    if args.web_url.rstrip("/") == DEFAULT_WEB.rstrip("/") and bundled.is_file():
+        offline_ref = add("File:VortexOffline", "PBXFileReference", lastKnownFileType="text.html",
+                          path="../vortex/offline.html", sourceTree="<group>")
     products = {name: add("Product:" + name, "PBXFileReference", explicitFileType="wrapper.application" if name == "Vision" else ("wrapper.cfbundle" if name == TEST_TARGET else "wrapper.app-extension"),
                          includeInIndex=0, path=name + (".app" if name == "Vision" else (".xctest" if name == TEST_TARGET else ".appex")), sourceTree="BUILT_PRODUCTS_DIR")
                 for name in (*TARGETS, TEST_TARGET)}
     product_group = add("Group:Products", "PBXGroup", name="Products", children=list(products.values()), sourceTree="<group>")
     main_group = add("Group:Root", "PBXGroup", children=source_groups + [asset_ref, privacy_ref, safari_ref, framework_group, product_group], sourceTree="<group>")
+    if offline_ref:
+        objects[main_group]["children"].append(offline_ref)
 
     project_configs = []
     for config in ["Debug", "Release"]:
@@ -311,6 +322,8 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
         framework_build_files = [add(f"Link:{name}:{framework}", "PBXBuildFile", fileRef=frameworks[framework]) for framework in used_frameworks]
         framework_phase = add("Frameworks:" + name, "PBXFrameworksBuildPhase", buildActionMask=2147483647, files=framework_build_files, runOnlyForDeploymentPostprocessing=0)
         resources = [add("Build:Vision:Assets", "PBXBuildFile", fileRef=asset_ref)] if name == "Vision" else []
+        if name == "Vision" and offline_ref:
+            resources.append(add("Build:Vision:VortexOffline", "PBXBuildFile", fileRef=offline_ref))
         if name in ("Vision", "VortexShare"):
             resources.append(add("Build:" + name + ":Privacy", "PBXBuildFile", fileRef=privacy_ref))
         if name == "VortexShare":
@@ -336,7 +349,7 @@ def create_project(args, bundle_ids: dict[str, str]) -> tuple[dict, dict]:
                 "PRODUCT_NAME": "$(TARGET_NAME)", "PRODUCT_BUNDLE_IDENTIFIER": bundle_ids[name],
                 "INFOPLIST_FILE": f"Generated/{name}-Info.plist", "GENERATE_INFOPLIST_FILE": "NO",
                 "CODE_SIGN_STYLE": "Automatic", "CODE_SIGN_ENTITLEMENTS": f"Generated/{name}.entitlements",
-                "CURRENT_PROJECT_VERSION": "4", "MARKETING_VERSION": "1.1.2", "TARGETED_DEVICE_FAMILY": "1,2",
+                "CURRENT_PROJECT_VERSION": "5", "MARKETING_VERSION": "1.1.3", "TARGETED_DEVICE_FAMILY": "1,2",
                 "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator", "SUPPORTS_MACCATALYST": "NO",
                 "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO", "SWIFT_EMIT_LOC_STRINGS": "YES",
                 "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"] + ([] if name == "Vision" else ["@executable_path/../../Frameworks"]),

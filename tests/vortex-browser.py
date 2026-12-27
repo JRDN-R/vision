@@ -674,11 +674,64 @@ def verify_safari_chooser(browser):
     print('iPhone browser: private post chooser, direct app link and explicit public lookup passed', flush=True)
 
 
+def verify_instagram_recovery(browser):
+    """Drive failed lookups through the real UI with only the phone bridge stubbed."""
+    api = Fixture()
+    context = browser.new_context(viewport={'width':390, 'height':844}, has_touch=True)
+    context.add_init_script("localStorage.setItem('__fixtureUID','alice')")
+    context.route('**/*', api.route)
+    page = context.new_page()
+    page.set_default_timeout(7000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(URL)
+    page.locator('#connectionStatus').get_by_text('Connected to FUPCJ Server').wait_for()
+    page.evaluate("""() => {
+      window.checks = []; window.cancels = 0;
+      window.VisionNative = {isNative:true, openVortexPost(){throw Error('Unexpected viewer');},
+        checkInstagramPost(url) { checks.push(url); return new Promise(done => window.finishCheck = done); },
+        cancelInstagramCheck() { cancels++; }};
+    }""")
+    source = page.locator('#sourceInput')
+    dialog = page.locator('#postDialog')
+    def failure(url, reason='Instagram requires a signed-in session for this item.'):
+        source.fill(url)
+        source.press('Enter')
+        submitted(page)
+        api.jobs['alice'][0].update(status='error', error=reason)
+        refresh(page)
+
+    reel = 'https://www.instagram.com/reel/Ab_C-1/'
+    failure(reel + '?igsh=tracking')
+    page.wait_for_function('checks.length === 1')
+    refresh(page)
+    assert page.evaluate('checks') == [reel] and dialog.is_hidden()
+    page.evaluate("finishCheck('saved')")
+    page.locator('#notice').get_by_text('Saved to Photos.').wait_for()
+    assert len(api.jobs['alice']) == 1 and dialog.is_hidden()
+    failure(reel, 'Instagram did not return public media for this item.')
+    page.wait_for_function('checks.length === 2')
+    source.fill('https://www.instagram.com/reel/new/')
+    page.evaluate("finishCheck('unavailable')")
+    assert page.evaluate('cancels') == 1 and dialog.is_hidden()
+    failure(reel, 'DRM-protected stream requires sign-in.')
+    assert page.evaluate('checks.length') == 2 and dialog.is_hidden()
+    failure(reel)
+    page.wait_for_function('checks.length === 3')
+    page.evaluate("finishCheck('unavailable')")
+    dialog.wait_for(state='visible')
+    assert 'Photos' in page.locator('#postDescription').inner_text()
+    assert not errors and not api.unexpected and not api.source_visits, (errors, api.unexpected)
+    context.close()
+    print('Instagram recovery: one local check, Photos, stale input, restrictions and login fallback passed', flush=True)
+
+
 def run():
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         options = {'executable_path': os.environ['CHROMIUM_PATH']} if os.environ.get('CHROMIUM_PATH') else {}
         browser = pw.chromium.launch(headless=True, **options)
+        verify_instagram_recovery(browser)
         verify_safari_chooser(browser)
         verify_delayed_auth_restore(browser)
         verify_login_gateway(browser)
@@ -711,7 +764,7 @@ def run():
             assert page.locator('#selection').is_hidden() and page.locator('#processing').is_hidden()
             assert page.locator('#mediaInfo').inner_text() == ''
             # The menu reports the web release, not an assumed Windows version.
-            assert page.locator('#vortexVersion').text_content() == 'v1.0.5'
+            assert page.locator('#vortexVersion').text_content() == 'v1.0.6'
             assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.1'
             if width == 1280:
                 verify_local_video_links(page, api)
@@ -719,7 +772,7 @@ def run():
                 api.server_version = '1.0.2'
                 refresh(page)
                 assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.2'
-                assert page.locator('#vortexVersion').text_content() == 'v1.0.5'
+                assert page.locator('#vortexVersion').text_content() == 'v1.0.6'
                 # Missing versions on older servers and malformed data
                 # are neutral; they neither block history nor inject markup.
                 for value in (None, '', '<img src=x onerror=alert(1)>', {'version':'1.0.1'}):
@@ -1128,7 +1181,7 @@ def run():
             assert page.locator('#navigation nav [aria-current]').count() == 0, 'Vortex should not link to itself'
             assert page.locator('#navigation .nav-brand-name').inner_text() == 'Vortex'
             version = page.locator('#navigation #vortexVersion')
-            assert version.inner_text() == 'v1.0.5'
+            assert version.inner_text() == 'v1.0.6'
             assert version.get_attribute('aria-label') == 'Vortex web app version ' + version.inner_text().removeprefix('v')
             name_box = page.locator('#navigation .nav-brand-name').bounding_box()
             version_box = version.bounding_box()

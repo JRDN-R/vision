@@ -174,11 +174,35 @@ class RaceTests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_race(self, fixtures, **options):
-        registry = [SimpleNamespace(name=name, compatible=lambda url: True, configured=lambda request: True) for name in fixtures]
+        registry = [SimpleNamespace(name=name, compatible=lambda url: True, configured=lambda request: True,
+                                    fallback=name == 'instagram-web') for name in fixtures]
         request = dict(input='https://x.com/u/status/123', kind='download', quality='balanced',
                        directory=str(self.root), maxBytes=100000, fixtures=fixtures)
         request.update(options)
         return race.race(request, adapters=registry)
+
+    def test_instagram_web_runs_only_as_a_final_fallback(self):
+        post = 'https://www.instagram.com/reel/Example12/'
+        adapter = next(a for a in adapters.ADAPTERS if a.name == 'instagram-web')
+        self.assertTrue(adapter.fallback)
+        self.assertTrue(adapter.compatible(post))
+        self.assertTrue(adapter.compatible('https://www.instagram.com/owner/p/ABC_123/'))
+        for other in [post + '?img_index=2', 'https://www.instagram.com/accounts/login/',
+                      'https://instagram.com.example/reel/Example12/', 'https://x.com/u/status/123']:
+            self.assertFalse(adapter.compatible(other))
+        for kind in ('inspect', 'download'):
+            for failed in (False, True):
+                self.events.seek(0)
+                self.events.truncate()
+                native = {kind + 'Category': 'authentication'} if failed else {}
+                result = self.run_race({'instagram-web': {}, 'native': native}, kind=kind, input=post)
+                self.assertEqual(result['media']['title'], 'instagram-web' if failed else 'native')
+                self.assertEqual('filename' in result, kind == 'download')
+                self.assertEqual(self.events.getvalue().count('"engine": "instagram-web"'), int(failed))
+                self.assertNotIn('secret upstream text', self.events.getvalue())
+            with self.assertRaises(worker.WorkerError) as error:
+                self.run_race({'native': {kind + 'Category': 'drm'}, 'instagram-web': {}}, kind=kind, input=post)
+            self.assertEqual(error.exception.category, 'drm')
 
     def test_concurrent_execution_fastest_success_single_artifact_no_engine_leak(self):
         started = time.monotonic()

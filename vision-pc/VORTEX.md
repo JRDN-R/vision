@@ -38,6 +38,31 @@ History download failures remain visible in Vortex, without a Vision notificatio
 not need its engines or Docker services reinstalled. The updater includes
 `vortex_imports.py`; the UI detects older processors and asks for the update.
 
+## Instagram playback recovery
+
+Vortex 1.0.6 adds a background check for Instagram's **Continue on web** prompt.
+When ordinary public lookup or download fails, the same job can open the
+requested post in a temporary mobile browser on the PC. It selects that exact
+visible option once, waits for a single playable video on the same post,
+then checks the complete MP4 with the usual size, duration and decoding rules.
+The browser closes after the check. It has no access to paired profiles.
+Login and verification screens still require the user. Vortex leaves **Open
+Instagram**, sign-up, consent and other buttons alone.
+
+For public posts, update the [Windows processor and Vortex tools](#activate-on-fupcj-server)
+with Edge installed. The tools include Playwright. No Instagram login or
+pairing is required. The website alone cannot operate another site's page.
+
+If you already use a saved Instagram browser, update the helper separately in
+regular PowerShell under the paired Windows user. This keeps the existing
+pairing and lets the helper recognize the same prompt.
+
+```powershell
+$Connect = Join-Path $env:TEMP 'Connect-Vortex.ps1'
+Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/JRDN-R/vision/main/vision-pc/Connect-Vortex.ps1' -OutFile $Connect
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Connect -Action Update
+```
+
 ## Connect a server browser
 
 Vortex **1.0.5** can use a dedicated, signed-in Edge profile on the Windows
@@ -148,7 +173,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $VortexSetup -Action Ins
 ```
 
 `Update` installs the persistent queue, worker, routes and yt-dlp integration.
-`InstallVortexTools` installs gallery-dl and spotDL in a separate versioned
+`InstallVortexTools` installs Playwright, gallery-dl and spotDL in a separate versioned
 package directory so their dependencies do not replace the shared Vision and
 Venture packages. The installer stages the changed processor, retains its
 rollback snapshot, restarts the existing task, and checks its health. It keeps

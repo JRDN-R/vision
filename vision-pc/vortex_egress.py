@@ -32,6 +32,9 @@ def connect_public(authority):
 
 
 class Handler(socketserver.StreamRequestHandler):
+    def connect_upstream(self, authority):
+        return connect_public(authority)
+
     def handle(self):
         if not SLOTS.acquire(blocking=False):
             return
@@ -52,7 +55,7 @@ class Handler(socketserver.StreamRequestHandler):
                     raise ValueError('header_limit')
                 if line in (b'\r\n', b'\n'):
                     break
-            upstream = connect_public(authority)
+            upstream = self.connect_upstream(authority)
             self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
             self.wfile.flush()
             started, transferred = time.monotonic(), 0

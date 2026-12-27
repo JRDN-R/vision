@@ -14,6 +14,8 @@ enum WorkspaceScripts {
         openSettings: () => post({type:'settings'}),
         reload: () => post({type:'reload'}),
         openVortexPost: url => post({type:'vortexPost',url}),
+        checkInstagramPost: url => post({type:'checkInstagramPost',url}),
+        cancelInstagramCheck: () => post({type:'cancelInstagramCheck'}),
         adoptVortexJob: jobID => post({type:'vortexJob',jobID})
       }), configurable:false, writable:false});
     })();

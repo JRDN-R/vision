@@ -28,7 +28,7 @@ try {
 import importlib.metadata, json, pathlib, sys
 cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
 sys.path.insert(0, cfg['vortex']['packagesPath'])
-for package, module in [('yt-dlp','yt_dlp'), ('gallery-dl','gallery_dl'), ('instaloader','instaloader'), ('spotdl','spotdl')]:
+for package, module in [('yt-dlp','yt_dlp'), ('gallery-dl','gallery_dl'), ('instaloader','instaloader'), ('spotdl','spotdl'), ('playwright','playwright.sync_api')]:
     __import__(module)
     print(package + ': ' + importlib.metadata.version(package) + ' available')
 '@

@@ -103,11 +103,7 @@ enum TransferCompletion {
             current.photoSaveAttempts = (current.photoSaveAttempts ?? 0) + 1
         }
         do {
-            var assetID: String?
-            try await PHPhotoLibrary.shared().performChanges {
-                assetID = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)?.placeholderForCreatedAsset?.localIdentifier
-            }
-            guard let assetID else { throw VortexClientError.invalidArchive("Photos could not import this video; use Save to Files instead") }
+            let assetID = try await VideoPhotos.add(url)
             return try DownloadStore.shared.update(id: record.id) { current in
                 if current.completionNotificationAt == nil { current.completionNotificationPending = true }
                 current.savedAssetIdentifier = assetID

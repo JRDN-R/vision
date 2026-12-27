@@ -86,6 +86,11 @@ test('native API installation is immutable and repeatable',()=>{
   first.openVortexPost('https://www.instagram.com/reel/abc/');
   assert.equal(f.messages.at(-1).type,'vortexPost');
   assert.equal(f.messages.at(-1).url,'https://www.instagram.com/reel/abc/');
+  first.checkInstagramPost('https://www.instagram.com/reel/abc/');
+  assert.equal(f.messages.at(-1).type,'checkInstagramPost');
+  assert.equal(f.messages.at(-1).url,'https://www.instagram.com/reel/abc/');
+  first.cancelInstagramCheck();
+  assert.equal(f.messages.at(-1).type,'cancelInstagramCheck');
   first.adoptVortexJob('a'.repeat(24));
   assert.equal(f.messages.at(-1).jobID,'a'.repeat(24));
 });

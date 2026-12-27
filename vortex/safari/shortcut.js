@@ -1,6 +1,6 @@
 // Vortex Safari • Run JavaScript on Webpage
 // Show a link in this tab only. Safari handles the download when you choose it.
-(() => {
+(async () => {
   try {
     if (window.top !== window || location.protocol !== 'https:' ||
         location.port || location.username || location.password ||
@@ -10,7 +10,8 @@
     document.querySelector('div[data-vortex-safari="video-link"]')?.remove();
     if (!document.body || /^\/(?:login|accounts|checkpoint|signup|recover|reg|auth|oauth|dialog)(?:[./]|$)/i.test(location.pathname)) return;
 
-    const playback = (() => {
+    const original = location.href;
+    const inspect = () => (() => {
       const idle = {state:'idle'}, stream = {state:'stream'};
       if (window.top !== window || location.protocol !== 'https:' ||
           location.port || location.username || location.password ||
@@ -52,8 +53,56 @@
       }
       return {state:'ready', url:src, width:video.videoWidth, height:video.videoHeight, duration:video.duration};
     })();
+    const continueOnWeb = () => (() => {
+      if (window.top !== window || location.protocol !== 'https:' ||
+          location.port || location.username || location.password ||
+          !/^(?:www\.|m\.)?instagram\.com$/.test(location.hostname) ||
+          !/^\/(?:(?:[\w.]+\/)?(?:reels?|p|tv)|share(?:\/reel)?)\/[\w-]+\/?$/.test(location.pathname) ||
+          /^\/(?:login|accounts|checkpoint|challenge|signup|consent|auth|oauth|reg)(?:[./]|$)/i.test(location.pathname)) return false;
+      if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')) return false;
+      const normalize = text => (text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const choices = Array.from(document.querySelectorAll('button,a,[role="button"],[role="link"]')).filter(el => {
+        if (el.form || el.closest('form,[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"]') ||
+            el.matches(':disabled') || el.hasAttribute('download')) return false;
+        const label = normalize(el.innerText || el.textContent);
+        const aria = normalize(el.getAttribute('aria-label'));
+        if ((label || aria) !== 'continue on web' || (aria && aria !== 'continue on web')) return false;
+        const anchor = el.closest('a');
+        if (anchor && anchor.hasAttribute('href')) {
+          let dest;
+          try { dest = new URL(anchor.getAttribute('href'), location.href); } catch { return false; }
+          if (dest.origin !== location.origin || dest.username || dest.password ||
+              dest.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, '') ||
+              (anchor.target && anchor.target !== '_self')) return false;
+        }
+        if (el.checkVisibility && !el.checkVisibility({opacityProperty:true, visibilityProperty:true})) return false;
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0 ||
+            box.width <= 0 || box.height <= 0) return false;
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit && el.contains(hit);
+      });
+      if (choices.length !== 1) return false;
+      choices[0].click();
+      return true;
+    })();
+    let playback = inspect();
     const host = document.createElement('div');
     host.dataset.vortexSafari = 'video-link';
+    document.body.appendChild(host);
+    if (playback.state === 'idle' && continueOnWeb()) {
+      // Leave the player visible and give it up to three seconds to start.
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        if (!host.isConnected || location.href !== original || window.top !== window) {
+          host.remove();
+          return;
+        }
+        playback = inspect();
+        if (playback.state !== 'idle') break;
+      }
+    }
     const root = host.attachShadow({mode: 'closed'});
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-label', 'Vortex Safari');
@@ -102,7 +151,6 @@
     form.appendChild(close);
     dialog.addEventListener('close', () => host.remove(), {once: true});
     root.appendChild(dialog);
-    document.body.appendChild(host);
     dialog.showModal();
   } finally {
     completion();

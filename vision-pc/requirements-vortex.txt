@@ -3,6 +3,7 @@
 yt-dlp[default]>=2026.8.19
 gallery-dl>=1.32.15,<2
 instaloader>=4.14,<5
+playwright==1.66.1
 spotdl>=4.5.2,<5
 psutil>=7.2,<8
 # Cobalt and FxEmbed remain separately configured services, not pip packages.
