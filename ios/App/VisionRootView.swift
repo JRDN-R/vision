@@ -27,7 +27,7 @@ struct VisionRootView: View {
     @AppStorage("vortexVideoFormat", store: UserDefaults(suiteName: AppConfiguration.appGroupIdentifier)) private var videoFormat = "mp4"
     private let green = Color(red: 0.83, green: 0.94, blue: 0.67)
 
-    var body: some View {
+    private var workspace: some View {
         ZStack {
             if let check = web.instagram {
                 PostBrowser(model: check.model).id(check.model.post.id)
@@ -81,6 +81,10 @@ struct VisionRootView: View {
             }
         }
         .tint(green)
+    }
+
+    private var workspaceWithSheets: some View {
+        workspace
         .task {
             vision.navigateWorkspace = switchWorkspace
             vortex.navigateWorkspace = switchWorkspace
@@ -113,6 +117,10 @@ struct VisionRootView: View {
         .alert("Vision", isPresented: Binding(get: { web.errorMessage != nil || downloads.errorMessage != nil }, set: { if !$0 { web.errorMessage = nil; downloads.errorMessage = nil } })) {
             Button("OK") { web.errorMessage = nil; downloads.errorMessage = nil }
         } message: { Text(web.errorMessage ?? downloads.errorMessage ?? "") }
+    }
+
+    var body: some View {
+        workspaceWithSheets
         .onChange(of: downloads.records) { _, _ in offerAudioExport() }
         .onChange(of: downloads.instagramRetries) { _, _ in checkNextInstagramPost() }
         .onChange(of: web.instagram?.model.post.id) { _, _ in checkNextInstagramPost() }
@@ -130,14 +138,17 @@ struct VisionRootView: View {
                 Task { await downloads.refresh(); offerAudioExport() }
             }
         }
-        .onOpenURL { url in
-            guard ["visionapp", "visioncompanion"].contains(url.scheme ?? ""), url.host == "downloads" else { return }
-            if let uid = NativeSession.currentUID, let post = MetaPost.handoff(url, uid: uid) {
-                urlText = post.url.absoluteString
-            }
-            web.openDownloads()
-        }
+        .onOpenURL(perform: handleDownloadURL)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("VisionOpenDownloads"))) { _ in web.openDownloads() }
+    }
+
+    private func handleDownloadURL(_ url: URL) {
+        guard let scheme = url.scheme, scheme == "visionapp" || scheme == "visioncompanion",
+              url.host == "downloads" else { return }
+        if let uid = NativeSession.currentUID, let post = MetaPost.handoff(url, uid: uid) {
+            urlText = post.url.absoluteString
+        }
+        web.openDownloads()
     }
 
     private func openCompletedDownload() {
