@@ -93,6 +93,9 @@ test('native API installation is immutable and repeatable',()=>{
   assert.equal(f.messages.at(-1).type,'cancelInstagramCheck');
   first.adoptVortexJob('a'.repeat(24));
   assert.equal(f.messages.at(-1).jobID,'a'.repeat(24));
+  first.vortexJobStatuses(['a'.repeat(24)]);
+  assert.equal(f.messages.at(-1).type,'vortexJobStatuses');
+  assert.deepEqual([...f.messages.at(-1).jobIDs],['a'.repeat(24)]);
 });
 
 test('native shell keeps the website navigation and has bounded recovery',()=>{

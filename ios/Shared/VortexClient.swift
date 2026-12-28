@@ -32,7 +32,18 @@ struct VortexClient {
     }
 
     func ticket(_ id: String) async throws -> TransferTicket {
-        let ticket: TransferTicket = try await request("/api/ios/vortex/" + validatedJobID(id) + "/transfer-ticket", method: "POST", body: [:])
+        let ticket: TransferTicket
+        do {
+            ticket = try await request("/api/ios/vortex/" + validatedJobID(id) + "/transfer-ticket", method: "POST", body: [:])
+        } catch let error as VortexAPIError where error.statusCode == 410 {
+            // Older processors lose the extraction error if the job failed
+            // between queueing and asking for its transfer capability.
+            if let failed = try? await job(id), failed.id == id, failed.status == "error",
+               let reason = failed.error, !reason.isEmpty {
+                throw VortexAPIError(message: reason, statusCode: 410)
+            }
+            throw error
+        }
         guard ticket.transportProtocol == "VTX1", ticket.url.scheme == "https", ticket.url.host == serverURL.host,
               ticket.url.port == serverURL.port, ticket.url.user == nil, ticket.url.password == nil,
               ticket.url.path == "/api/ios/vortex/" + id + "/transfer", ticket.url.query == nil, ticket.url.fragment == nil,
@@ -96,7 +107,8 @@ enum TransferScheduler {
 
     /// Returns a retained session to the caller. A task is never resumed before
     /// its account and session identifier have been recorded atomically.
-    static func scheduleNext(uid: String, delegate: URLSessionDelegate? = nil) async throws -> URLSession? {
+    static func scheduleNext(uid: String, delegate: URLSessionDelegate? = nil,
+                             deferFailureNotification: Bool = false) async throws -> URLSession? {
         guard NativeSession.currentUID == uid else { throw VortexClientError.signedOut }
         let store = DownloadStore.shared
         guard let record = try store.claimNextTransfer(uid: uid), let jobID = record.jobID else { return nil }
@@ -125,13 +137,14 @@ enum TransferScheduler {
             return session
         } catch {
             let failed = try? store.update(id: record.id) { current in
-                guard current.status != .cancelled else { return }
+                guard current.status == .starting, current.jobID == jobID, current.requestID == record.requestID else { return }
                 current.sessionIdentifier = nil
                 current.status = .failed
                 current.phase = "Open Vision to retry the transfer"
                 current.lastError = error.localizedDescription
             }
-            if let failed { await CompletionNotification.sendFailure(failed) }
+            // In the app, DownloadManager checks for local recovery first.
+            if let failed, !deferFailureNotification { await CompletionNotification.sendFailure(failed) }
             throw error
         }
     }

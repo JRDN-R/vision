@@ -89,8 +89,21 @@ final class MetaViewerTests: XCTestCase {
             await model.poll()
             clicked = try await web.evaluateJavaScript("document.body.dataset.clicks || ''") as? String ?? ""
         } while clicked.isEmpty && Date() < deadline
-        XCTAssertEqual(clicked, "exit", "automatic=\(automatic), status=\(model.status), error=\(model.error ?? "none")")
-        guard clicked == "exit" else { return }
+        guard clicked == "exit" else {
+            let layout = try await web.evaluateJavaScript("""
+            (() => {
+              const target = document.getElementById('exit');
+              if (!target) return 'missing exit';
+              const b = target.getBoundingClientRect(), icon = target.querySelector('svg');
+              return JSON.stringify([innerWidth,innerHeight,b.x,b.y,b.width,b.height,document.hidden,
+                target.innerText,target.parentElement.innerText, target.checkVisibility?.(), icon?.checkVisibility?.(),
+                document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.tagName]);
+            })()
+            """)
+            let active = web.window?.windowScene?.activationState == .foregroundActive
+            XCTFail("Offline prompt failed: click=\(clicked), active=\(active), automatic=\(automatic), status=\(model.status), layout=\(layout)")
+            return
+        }
 
         // Override media metadata only in the same isolated world as the probe.
         // No player src is assigned and no file, network or Photos API is used.
@@ -132,6 +145,7 @@ final class MetaViewerTests: XCTestCase {
         XCTAssertNil(MetaPost("https://instagram.com/p/Ab_12/?img_index=3", uid: "alice"))
         for error in ["Instagram did not offer one complete video on the server.",
                       "The server could not start its Instagram browser.",
+                      "The server could not start its Instagram browser. The protected network relay failed its startup check.",
                       "Instagram did not return a downloadable stream to FUPCJ Server."] {
             record.lastError = error
             XCTAssertNotNil(InstagramRecovery.candidate(record, uid: "alice"))
@@ -267,7 +281,7 @@ final class MetaViewerTests: XCTestCase {
     func testIsolatedViewerHasNoWorkspaceScriptsOrPersistentLogin() throws {
         let post = try XCTUnwrap(MetaPost("https://www.facebook.com/reel/234/", uid: "alice"))
         let model = MetaViewerModel(post: post)
-        XCTAssertNil(model.browser.customUserAgent)
+        XCTAssertTrue(model.browser.customUserAgent?.isEmpty ?? true)
         XCTAssertFalse(model.browser.configuration.websiteDataStore.isPersistent)
         XCTAssertTrue(model.browser.configuration.userContentController.userScripts.isEmpty)
         XCTAssertFalse(model.browser === VisionWebModel().webView)

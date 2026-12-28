@@ -26,6 +26,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
     @Published private(set) var savingToPhotos = false
 
     var onPhotoSaved: ((String) -> Void)?
+    var recoveryIsCurrent: (() -> Bool)?
     private var current: WKDownload?
     private var destination: URL?
     private var generation = 0
@@ -379,6 +380,7 @@ final class MetaViewerModel: NSObject, ObservableObject, WKNavigationDelegate, W
             await DownloadManager.shared.requestPhotoAccess()
         }, onSaved: onPhotoSaved) {
             !self.closed && self.generation == attempt && NativeSession.currentUID == self.post.uid
+                && (self.recoveryIsCurrent?() ?? true)
         }
         guard !closed, generation == attempt else { return }
         guard let result, NativeSession.currentUID == post.uid else { cancel(); return }

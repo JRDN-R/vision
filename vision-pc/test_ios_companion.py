@@ -292,6 +292,39 @@ class IOSCompanionTests(unittest.TestCase):
         response.close()
         self.assertFalse(self.service.active)
 
+    def test_worker_failure_before_ticket_or_get_preserves_recovery_reason(self):
+        job_id = self.enqueue()
+        ticket = self.ticket(job_id)
+        reason = 'The server could not start its Instagram browser.'
+        with server.connect_db() as db:
+            db.execute("UPDATE vortex_jobs SET status='error',error=? WHERE id=?", (reason, job_id))
+
+        # Before a ticket is issued the native JSON client reads error directly.
+        endpoint = '/api/ios/vortex/' + job_id + '/transfer-ticket'
+        rejected = self.client.post(endpoint, headers=self.alice, json={})
+        self.assertEqual(rejected.status_code, 410)
+        self.assertEqual(rejected.json, {'error': reason})
+        wrong_owner = self.client.post(endpoint, headers=self.bob, json={})
+        self.assertEqual(wrong_owner.status_code, 404)
+        self.assertNotIn(reason, wrong_owner.get_data(as_text=True))
+
+        # A ticket issued while queued still speaks VTX1 to background iOS.
+        response = self.transfer(job_id, ticket, buffered=True)
+        self.assertEqual(response.status_code, 200)
+        magic, frame, payload = response.data.split(b'\n', 2)
+        self.assertEqual(magic, b'VTX1')
+        self.assertEqual(json.loads(frame), {'type': 'error', 'message': reason})
+        self.assertEqual(payload, b'')
+        self.assertFalse(self.service.active)
+        self.assertFalse(server.account_admin.active_requests)
+        with server.connect_db() as db:
+            self.assertFalse(self.service.source_leased(db, job_id))
+            self.assertEqual(tuple(db.execute('SELECT COUNT(*),SUM(attempts) FROM ios_transfer_tokens').fetchone()), (1, 1))
+            db.execute('UPDATE vortex_jobs SET cancel_requested=1 WHERE id=?', (job_id,))
+        for rejected in (self.transfer(job_id, ticket), self.client.post(endpoint, headers=self.alice, json={})):
+            self.assertEqual(rejected.status_code, 410)
+            self.assertNotIn(reason, rejected.get_data(as_text=True))
+
     def test_media_size_mismatch_rejected_before_file_frame(self):
         a = self.enqueue()
         self.complete(a)

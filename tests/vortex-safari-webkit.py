@@ -140,6 +140,10 @@ def check_instagram(page, native):
     page.set_viewport_size({'width':900,'height':820})
     try:
         check(reminder(), 'paused', 1, 'ready', label='Close')
+        adjacent = reminder().replace('<div role="button"><span>Sign up</span></div><a href="/accounts/login/">Log in</a>',
+                                      '<button>Sign up</button><button>Log in</button>')
+        check(adjacent, 'ready', 1, 'ready', label='Close')
+        check(adjacent.replace('<button>Log in</button>', '<button hidden>Log in</button>'))
         check(reminder(), 'stream', 1, 'ready', label='Close')
         check(reminder(), 'drm', 0, 'restricted')
         check(reminder(role='role="dialog"'), 'ready', 1, 'ready', label='Close')

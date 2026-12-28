@@ -147,7 +147,8 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func retry(_ record: DownloadRecord) async {
-        guard record.uid == NativeSession.currentUID else { return }
+        guard record.uid == NativeSession.currentUID,
+              !instagramRetries.contains(where: { $0.requestID == record.requestID }) else { return }
         do {
             if record.localFilename != nil { await saveToPhotos(record); return }
             var newServerJob = false
@@ -304,13 +305,18 @@ final class DownloadManager: NSObject, ObservableObject {
         defer { pumping = false; loadPublished() }
         do {
             if UIApplication.shared.applicationState == .active { try await TransferScheduler.submitPending(uid: uid) }
-            if let session = try await TransferScheduler.scheduleNext(uid: uid, delegate: self), let identifier = session.configuration.identifier {
+            if let session = try await TransferScheduler.scheduleNext(uid: uid, delegate: self, deferFailureNotification: true), let identifier = session.configuration.identifier {
                 sessions[identifier] = session
             }
             for record in try DownloadStore.shared.records(uid: uid) where record.status.isActive && record.jobID != nil {
                 await LiveActivityManager.shared.update(record, allowStart: UIApplication.shared.applicationState == .active)
             }
-        } catch { errorMessage = error.localizedDescription }
+        } catch {
+            loadPublished()
+            if !instagramRetries.contains(where: { $0.lastError == error.localizedDescription }) {
+                errorMessage = error.localizedDescription
+            }
+        }
         await reconcileDownloadState()
     }
 
@@ -355,16 +361,12 @@ final class DownloadManager: NSObject, ObservableObject {
         completions.removeValue(forKey: identifier)?()
     }
 
-    private func receivedFile(sessionIdentifier: String, recordID: String, archive: URL, httpStatus: Int) async {
+    private func receivedFile(sessionIdentifier: String, recordID: String, archive: URL) async {
         defer {
             pendingWork[sessionIdentifier, default: 0] -= 1
             finishIfReady(sessionIdentifier)
         }
         do {
-            guard (200..<300).contains(httpStatus) else {
-                try? FileManager.default.removeItem(at: archive)
-                throw VortexAPIError(message: httpStatus == 503 ? "The server's transfer slots are busy. Open Vision and retry shortly." : "The transfer returned HTTP \(httpStatus). Open Vision to retry.", statusCode: httpStatus)
-            }
             if let final = try await TransferCompletion.finish(recordID: recordID, archive: archive) {
                 await LiveActivityManager.shared.update(final)
                 await notifyReady(final)
@@ -395,7 +397,7 @@ final class DownloadManager: NSObject, ObservableObject {
             recoveringArchives.insert(record.id)
             let identifier = record.sessionIdentifier ?? "recovery." + record.id
             pendingWork[identifier, default: 0] += 1
-            await receivedFile(sessionIdentifier: identifier, recordID: record.id, archive: archive, httpStatus: 200)
+            await receivedFile(sessionIdentifier: identifier, recordID: record.id, archive: archive)
             recoveringArchives.remove(record.id)
         }
     }
@@ -410,16 +412,20 @@ extension DownloadManager: URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let identifier = session.configuration.identifier,
               let record = try? DownloadStore.shared.record(sessionIdentifier: identifier) else { return }
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            handleTransferError(TransferFailure.httpError(status, at: location), identifier: identifier)
+            return
+        }
         do {
             // Apple's temporary location expires when this delegate returns.
             let archive = try TransferCompletion.preserve(location, record: record)
-            let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
             DispatchQueue.main.async {
                 // Increment before scheduling the async parser. Otherwise the
                 // next delegate event could release Apple's background window
                 // while file validation is still waiting to start.
                 self.pendingWork[identifier, default: 0] += 1
-                Task { @MainActor in await self.receivedFile(sessionIdentifier: identifier, recordID: record.id, archive: archive, httpStatus: status) }
+                Task { @MainActor in await self.receivedFile(sessionIdentifier: identifier, recordID: record.id, archive: archive) }
             }
         } catch {
             try? DownloadStore.shared.update(id: record.id) { current in
@@ -455,6 +461,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let identifier = session.configuration.identifier else { return }
+        handleTransferError(error, identifier: identifier)
+    }
+
+    private nonisolated func handleTransferError(_ error: Error, identifier: String) {
         DispatchQueue.main.async {
             self.pendingWork[identifier, default: 0] += 1
             Task { @MainActor in

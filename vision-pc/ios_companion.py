@@ -212,7 +212,10 @@ class IOSCompanion:
             if len(self.active) >= MAX_TRANSFERS or uid in self.active.values():
                 return None
             row = db.execute('SELECT * FROM vortex_jobs WHERE id=? AND uid=? AND delete_requested=0', (job_id, uid)).fetchone()
-            if row is None or row['kind'] != 'download' or row['cancel_requested'] or row['status'] not in ('queued', 'processing', 'complete'):
+            # Background iOS can start its GET after a queued job has failed.
+            # Keep all lease and account checks, then let _stream send the same
+            # VTX1 error frame as a job that fails just after the GET.
+            if row is None or row['kind'] != 'download' or row['cancel_requested'] or row['status'] not in ('queued', 'processing', 'complete', 'error'):
                 raise self.Error('This Vortex transfer is no longer available.', 410)
             if row['status'] == 'complete' and (not row['expires_at'] or row['expires_at'] <= time.time()):
                 raise self.Error('This Vortex file has expired.', 410)
@@ -364,6 +367,9 @@ class IOSCompanion:
             self._limit('transfer-ticket', uid, 30)
             self._body(())
             row = self.vortex.row(job_id, uid)
+            if row['kind'] == 'download' and not row['cancel_requested'] and row['status'] == 'error' and row['error']:
+                # No ticket yet. The native API client reads the JSON error.
+                raise self.Error(row['error'][:400], 410)
             if row['kind'] != 'download' or row['cancel_requested'] or row['status'] not in ('queued', 'processing', 'complete'):
                 raise self.Error('This Vortex transfer is unavailable.', 410)
             if row['status'] == 'complete' and (not row['expires_at'] or row['expires_at'] <= time.time()):

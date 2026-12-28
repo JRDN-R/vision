@@ -40,7 +40,7 @@ not need its engines or Docker services reinstalled. The updater includes
 
 ## Instagram playback recovery
 
-Vortex 1.0.7 checks Instagram's mobile and desktop layouts in the background
+Vortex checks Instagram's mobile and desktop layouts in the background
 after ordinary public retrieval fails. It opens the requested post in a
 temporary mobile browser on the PC and selects **Continue on web** if
 available. It checks an early video source even when autoplay pauses or
@@ -54,13 +54,15 @@ profile. The processor still needs one complete MP4 and checks its size,
 duration and decoding. Some complete Instagram files include a DASH
 encoding label. Vortex checks that the public player supplied the file
 directly and that both the audio and video tracks span its stated duration.
-A segmented-only player can still fail. Login,
-verification, consent and access restrictions stop the check. Vortex
+A segmented-only player can still fail. Login, verification, consent
+and access restrictions stop the check. Vortex
 leaves **Open Instagram**, sign-up and other controls alone.
 
-For public posts, update the [Windows processor and Vortex tools](#activate-on-fupcj-server)
-with Edge installed. The tools include Playwright. No Instagram login or
-pairing is required. The website alone cannot operate another site's page.
+For public posts, install Google Chrome or Microsoft Edge **for all Windows
+users**, then update the [Windows processor and Vortex tools](#activate-on-fupcj-server).
+The processor tries Chrome first. If Chrome fails to launch, it tries Edge.
+The tools include Playwright. Public recovery requires no pairing or Instagram
+login. The website alone cannot operate another site's page.
 
 If you already use a saved Instagram browser, update the helper separately in
 regular PowerShell under the paired Windows user. This keeps the existing
@@ -74,7 +76,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Connect -Action Update
 
 ## Connect a server browser
 
-Vortex **1.0.5** can use a dedicated, signed-in Edge profile on the Windows
+Vortex can use a dedicated, signed-in Edge profile on the Windows
 processor for Facebook and Instagram post links. Only pair a trusted PC and
 your own Vortex account. Anyone with access to that Windows account or
 administrator access to that PC could use the signed-in browser. Enable this
@@ -150,12 +152,16 @@ an active [Vision iPhone app](../ios/README.md#private-facebook-videos-and-insta
 
 ## Version
 
+Vortex 1.0.8 fixes short video conversions that could fail after a successful
+inspection. The processor caps FFmpeg's H.264 bitrate and buffer settings
+while keeping the existing file size and duration limits. It checks browser
+startup under the Windows processor account and reports which step failed.
+The iPhone app can receive the original job error even if processing fails
+before it requests a transfer ticket or starts its background download.
+
 Vortex 1.0.7 fixes the browser's connection to the local safety proxy,
 recognizes complete Instagram MP4 files with mixed encoding labels, and
 handles the optional desktop sign-up prompt and delayed mobile playback.
-If the PC reports that its browser
-could not start, verify that Edge is installed for all users and refresh
-the Vortex tools on that PC.
 
 Vortex 1.0.5 adds the optional paired browser and local saving for direct
 Meta file links. The existing Instagram worker adapter remains available for
@@ -177,9 +183,21 @@ that the shipped web label and asset revisions match the backend release.
 
 ## Activate on FUPCJ Server
 
-Merge the reviewed Vortex change into `main`, then let **Build portable Vision**
-finish publishing the navigation changes. On the FUPCJ Windows PC, run the
-following in an administrator PowerShell window:
+On the existing Windows processor, wait for active jobs to finish. Install
+Chrome or Edge for all users. The optional paired helper still needs Edge.
+Choose one update method.
+
+**Windows update ZIP.** Extract the entire Vortex 1.0.8 Windows ZIP and
+double-click `1-Update-Vortex.cmd`. Approve the administrator prompt and
+save the backup path. The launcher loads the checked processor files from
+the extracted folder. It still needs internet access for Python packages.
+If you already paired an Instagram browser, you can also refresh the
+helper. Run `2-Update-Paired-Browser-Optional.cmd` as the regular Windows
+user who paired it.
+
+**Published source.** Once the reviewed release is on `main` and **Build
+portable Vision** has finished, run these commands in an administrator
+PowerShell window on the processor.
 
 ```powershell
 $VortexSetup = Join-Path $env:TEMP 'Setup-Vision-PC.ps1'
@@ -195,6 +213,22 @@ Venture packages. The installer stages the changed processor, retains its
 rollback snapshot, restarts the existing task, and checks its health. It keeps
 the existing Firebase project, server connection, port 8765 and Tailscale Funnel.
 No new Firebase database or storage bucket is needed.
+
+With Vortex tools configured, the Windows task runs an offline startup
+check. It opens a sandboxed browser with a temporary profile, renders a
+local test page and verifies that the local proxy receives a connection
+request. The proxy rejects the test request before contacting Instagram.
+The Vortex tools installer waits for this check and attempts to restore
+the previous installation if activation fails.
+
+After the update, open **Your account** in Vortex and check that the server
+version is **1.0.8**. If startup fails, keep the error code and backup path
+from the installer. For `instagram_edge_exit`, install Chrome for all users
+and retry. For `instagram_playwright` or `instagram_driver`, rerun the Vortex
+tools installation. For `instagram_profile` or `instagram_permission`, check
+that the Windows task account can write to the job directory and launch
+the browser. The startup check cannot guarantee that a particular public
+post offers a downloadable video.
 
 Firebase authentication must already be enabled. The existing account setup is
 `-Action EnableGoogleSignIn -FirebaseProjectId visionboard-api`. Vortex rejects

@@ -22,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import psutil
@@ -33,7 +34,7 @@ from vortex_network import engine_for, validate_input
 from vortex_meta import meta_post
 from vortex_profiles import BrowserProfiles, ProfileError
 
-VORTEX_VERSION = '1.0.7'
+VORTEX_VERSION = '1.0.8'
 RETENTION_SECONDS = 5 * 86400
 MAX_BYTES = 2 * 1024**3
 ACCOUNT_BYTES = 10 * 1024**3
@@ -55,6 +56,7 @@ class VortexJobs:
         self.stop, self.wake = threading.Event(), threading.Event()
         self.worker_lock = threading.Lock()
         self.thread = None
+        self.browser_check = 'not_checked'
         self._sweep_lock = threading.Lock()
         self.profiles = BrowserProfiles(self)
         self.profiles.routes()
@@ -100,10 +102,12 @@ class VortexJobs:
                     ('instaloader', 'instaloader'), ('spotdl', 'spotdl'), ('instagram-web', 'playwright'))}
         # Guarded built-in adapters work without optional native packages.
         engines.update({'page-media': True, 'instagram-direct': True})
+        if self.browser_check != 'not_checked':
+            engines['instagram-web'] = self.browser_check in ('chrome', 'msedge', 'chromium')
         ffmpeg = Path(self.app.config.get('FFMPEG', ''))
         ready = bool(self.app.config.get('FIREBASE_IDENTITY')) and ffmpeg.is_file()
         return dict(ready=ready, vortexVersion=VORTEX_VERSION, engines=engines, retentionDays=5, maxFileBytes=MAX_BYTES,
-                    maxItems=MAX_ITEMS, maxDuration=MAX_DURATION, persistentJobs=True,
+                    instagramBrowserCheck=self.browser_check, maxItems=MAX_ITEMS, maxDuration=MAX_DURATION, persistentJobs=True,
                     firebaseRequired=True, videoFormats=['mp4', 'mov'], audioFormats=['m4a', 'mp3', 'wav'],
                     searchPagination=True, visionImport=True, spotifyNote='Spotify supplies track metadata; audio is matched from another public service, not downloaded from Spotify.')
 
@@ -505,11 +509,38 @@ class VortexJobs:
                 except OSError:
                     pass  # Retry next sweep, including interrupted Windows file delivery.
 
+    def _check_browser(self):
+        """Exercise the real isolated adapter under the running task's identity."""
+        result = 'unavailable'
+        try:
+            from vortex_race import Attempt, ADAPTERS
+            adapter = next(a for a in ADAPTERS if a.name == 'instagram-web')
+            request = dict(packagesPath=self.app.config['VORTEX_PACKAGES'], _browserCheck=True, inspectionTimeout=35)
+            with tempfile.TemporaryDirectory(dir=self.root, prefix='browser-check-', ignore_cleanup_errors=True) as root:
+                attempt = Attempt(adapter, request, Path(root) / 'instagram-web-inspect', 'inspect')
+                try:
+                    while not self.stop.is_set() and not attempt.poll():
+                        self.stop.wait(.1)
+                    channel = (attempt.result or {}).get('channel')
+                    if channel in ('chrome', 'msedge', 'chromium'):
+                        result = channel
+                    elif attempt.category and attempt.category != 'complete':
+                        result = attempt.category
+                finally:
+                    attempt.cancel()
+        except Exception:
+            pass  # Only fixed status codes can be exposed in health or logs.
+        self.browser_check = result
+        self.app.logger.info('Vortex Instagram browser startup check=%s', result)
+
     def start(self):
         if self.thread and self.thread.is_alive():
             return
         self.stop.clear()
         self.recover()
+        if os.name == 'nt' and self.app.config.get('VORTEX_PACKAGES'):
+            self.browser_check = 'pending'
+            threading.Thread(target=self._check_browser, name='vortex-browser-check', daemon=True).start()
         self.thread = threading.Thread(target=self.loop, name='vision-vortex', daemon=True)
         self.thread.start()
 
@@ -556,8 +587,10 @@ class VortexJobs:
                 from vortex_adapters import ADAPTERS
                 if (data.get('engine') in {a.name for a in ADAPTERS} and data.get('category') in CATEGORIES
                         and type(data.get('elapsedMs')) is int and 0 <= data['elapsedMs'] <= 48 * 60 * 60 * 1000):
-                    self.app.logger.info('Vortex attempt engine=%s category=%s elapsed_ms=%d',
-                                         data['engine'], data['category'], data['elapsedMs'])
+                    stage = data.get('stage')
+                    self.app.logger.info('Vortex attempt engine=%s category=%s elapsed_ms=%d stage=%s',
+                                         data['engine'], data['category'], data['elapsedMs'],
+                                         stage if stage in ('inspect', 'download') else 'setup')
             return
         updates = {'updated_at': time.time()}
         if 'searchNextPage' in event:

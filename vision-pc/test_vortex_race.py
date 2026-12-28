@@ -224,11 +224,11 @@ class RaceTests(unittest.TestCase):
 
     def test_missing_instagram_browser_does_not_look_like_a_login_failure(self):
         post = 'https://www.instagram.com/reel/Example12/'
-        for reason in ('missing_dependency', 'instagram_browser', 'instagram_no_player'):
+        for reason in ('missing_dependency', 'instagram_no_player', *race.BROWSER_FAILURES):
             with self.assertRaises(worker.WorkerError) as failure:
                 self.run_race({'native': {'inspectCategory': 'authentication'},
                                'instagram-web': {'inspectCategory': reason}}, kind='inspect', input=post)
-            expected = 'instagram_browser' if reason == 'missing_dependency' else reason
+            expected = 'instagram_playwright' if reason == 'missing_dependency' else reason
             self.assertEqual(failure.exception.category, expected)
             self.assertNotIn('secret', str(failure.exception))
 

@@ -1,4 +1,4 @@
-import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.7&rev=moises.1';
+import {BACKEND, accountEpoch, authError, initAuth, request, signOut, user} from './auth.js?v=1.0.8&rev=moises.1';
 import '../mobile-menu-swipe.js?rev=swipe.1';
 
 const $ = id => document.getElementById(id);
@@ -8,6 +8,7 @@ const state = {jobs:[], olderJobs:new Map(), cursor:null, olderLoaded:false, rev
 Object.assign(state, {profile:null, avatarURL:'', profileLoading:false, selectedQuality:'balanced', qualityTimer:0, quietInspection:false, qualityRefreshing:false});
 Object.assign(state, {downloadMode:'video', videoFormat:'mp4', audioFormat:'m4a', searchQuery:'', searchNextPage:null, searchSeen:new Set(), searchBusy:false, appendSearch:false, searchFailed:false, lookupGeneration:0});
 Object.assign(state, {queuedDownload:null, submittingDownload:null, autoSaveJobs:new Map(), readyDownload:null, downloadError:''});
+Object.assign(state, {nativeTransfers:new Map(), nativeStatuses:new Map(), nativePoll:0});
 Object.assign(state, {sessionJobs:new Set(), deletedIds:new Set(), historyLoaded:false, visitEpoch:0});
 Object.assign(state, {moisesContext:null, moisesPrepared:null, moisesPreparing:null, moisesSharing:null});
 Object.assign(state, {moisesShortcutConfigured:false, moisesShortcutRequest:null});
@@ -40,7 +41,7 @@ function clearPostHelp() {
     try { Promise.resolve(window.VisionNative?.cancelInstagramCheck?.()).catch(() => {}); } catch {}
     notice();
   }
-  state.nativePostJob = null;
+  if (state.nativePostJob) { state.nativePostJob = null; notice(); }
   if ($('localVideoDialog').open) $('localVideoDialog').close();
   $('localVideoLink').removeAttribute('href');
   $('postHint').hidden = true;
@@ -189,6 +190,7 @@ function submitSource(pasted = false) {
 }
 async function offerPostHelp(input, message, prompt, lookup = false) {
   const original = vortexPost(input);
+  const relayFailure = message === 'The server could not start its Instagram browser. The protected network relay failed its startup check.';
   const playerFailure = original?.provider === 'Instagram' &&
     /could not start its Instagram browser|did not offer one complete video|did not return a (?:downloadable stream|playable video)|no downloadable (?:public )?media was found|did not return this media/i.test(message);
   const post = playerFailure || /saved browser|connected browser/i.test(message) ? original : vortexRestrictedPost(input, message);
@@ -199,7 +201,7 @@ async function offerPostHelp(input, message, prompt, lookup = false) {
   const canPrompt = () => prompt && !document.hidden && !state.menu && !document.querySelector('dialog[open]');
   const needsLogin = /sign[ -]?in|signed[ -]in|log[ -]?in|private (?:account|post|video|media)|friends[ -]only|authentication required/i.test(message);
   if (canPrompt() && post.provider === 'Instagram' && typeof window.VisionNative?.checkInstagramPost === 'function' &&
-      !/verification|captcha|saved browser|connected browser|rate.limit|limiting requests|too many requests|protected|drm|vision account|firebase|session could not be verified/i.test(message)) {
+      (relayFailure || !/verification|captcha|saved browser|connected browser|rate.limit|limiting requests|too many requests|protected|drm|vision account|firebase|session could not be verified/i.test(message))) {
     // A failed download already belongs to the native manager. Only a
     // foreground inspection needs a new, local check. Never enqueue the
     // player's private URL or put it in the workspace.
@@ -251,6 +253,7 @@ async function accountChanged(identity) {
   state.jobs = []; state.selected = null; state.inspectId = ''; state.inspectInput = ''; state.appliedInspect = ''; state.actionId = ''; state.actionEpoch++; state.share = null; state.ticket = null; state.terminal = ''; state.pending = false; state.failures = 0; state.requestIds.clear();
   // A click-to-save intent belongs only to the account and tab that created it.
   state.queuedDownload = null; state.submittingDownload = null; state.autoSaveJobs.clear(); state.readyDownload = null; state.downloadError = '';
+  state.nativeTransfers.clear(); state.nativeStatuses.clear(); state.nativePoll++;
   state.olderJobs.clear(); state.cursor = null; state.olderLoaded = false; state.sessionJobs.clear(); state.deletedIds.clear(); state.historyLoaded = false; state.visitEpoch++; $('loadOlder').hidden = true; $('loadOlder').disabled = false;
   clearTimeout(state.qualityTimer); state.quietInspection = false; state.qualityRefreshing = false; $('selection').removeAttribute('aria-busy');
   if (state.avatarURL) URL.revokeObjectURL(state.avatarURL);
@@ -454,9 +457,10 @@ async function refresh() {
   } catch (error) {
     if (epoch !== accountEpoch() || generation !== state.pollEpoch) return;
     showServerVersion();
+    if (!document.hidden) void checkNativeTransfers();
     state.failures++; $('connectionStatus').textContent = error.message; $('connectionStatus').classList.add('offline'); $('historyStatus').textContent = 'Could not refresh history: ' + error.message; renderHistory();
   } finally {
-    if (epoch === accountEpoch() && generation === state.pollEpoch) { state.polling = false; $('refreshButton').disabled = false; scheduleRefresh(state.failures ? Math.min(30000, 5000 * state.failures) : state.jobs.some(job => ACTIVE.has(job.status)) ? 2000 : 15000); }
+    if (epoch === accountEpoch() && generation === state.pollEpoch) { state.polling = false; $('refreshButton').disabled = false; scheduleRefresh(state.failures ? Math.min(30000, 5000 * state.failures) : state.nativeTransfers.size || state.jobs.some(job => ACTIVE.has(job.status)) ? 2000 : 15000); }
   }
 }
 async function loadOlder() {
@@ -669,6 +673,7 @@ function currentDownloadKey() {
 function qualityLabel(value) { return {small:'Small', balanced:'Balanced', max:'Max'}[value] || value; }
 function discardQueuedDownload() {
   resetMoisesHandoff();
+  if (state.nativePostJob) { state.nativePostJob = null; notice(); }
   if (state.queuedDownload && !state.queuedDownload.fromRetry) state.queuedDownload = null;
   state.downloadError = '';
 }
@@ -763,19 +768,26 @@ async function flushDownloadQueue() {
   state.queuedDownload = null; state.submittingDownload = intent;
   const epoch = accountEpoch(); state.pending = true; renderDownloadStatus();
   try {
-    // An older processor may ignore export settings and return MKV or Opus.
-    const capability = await request('/vortex/capabilities');
-    if (epoch !== accountEpoch()) return;
-    if (!capability.videoFormats?.includes(intent.options.videoFormat) || !capability.audioFormats?.includes(intent.options.audioFormat)) {
-      throw new Error('Update Vision PC on FUPCJ Server to enable MP4/MOV video and M4A/MP3/WAV audio downloads, then try again.');
+    let job = intent.preparedId && getJob(intent.preparedId);
+    if (!job) {
+      // An older processor may ignore export settings and return MKV or Opus.
+      const capability = await request('/vortex/capabilities');
+      if (epoch !== accountEpoch()) return;
+      if (!capability.videoFormats?.includes(intent.options.videoFormat) || !capability.audioFormats?.includes(intent.options.audioFormat)) {
+        throw new Error('Update Vision PC on FUPCJ Server to enable MP4/MOV video and M4A/MP3/WAV audio downloads, then try again.');
+      }
+      job = await submitJob('download', intent.input, intent.quality, intent.options);
+      if (epoch !== accountEpoch()) return;
     }
-    const job = await submitJob('download', intent.input, intent.quality, intent.options);
-    if (epoch !== accountEpoch()) return;
     if (window.VisionNative?.isNative && intent.delivery === 'save') {
-      if (!intent.fromRetry && vortexPost(intent.input)) state.nativePostJob = {id:job.id, key:intent.key, input:intent.input};
       await window.VisionNative.adoptVortexJob(job.id);
       if (epoch !== accountEpoch()) return;
-      notice('Download accepted. Vision is transferring it in the background. Videos save to Photos when access is enabled; audio asks for a Files destination in Downloads.');
+      const watched = {...intent, id:job.id};
+      state.nativeTransfers.set(job.id, watched);
+      if (intent.fromRetry || currentDownloadKey() === intent.key) {
+        state.nativePostJob = watched;
+        reportNativeDownload();
+      }
     } else {
       state.autoSaveJobs.set(job.id, {...intent, delivering:false});
       notice(intent.delivery === 'moises' ? 'Preparing your file. Keep Vortex open, then tap Open in Moises when it is ready.' : preparingPhotos(intent)
@@ -798,16 +810,27 @@ function downloadSelected(input = state.selected?.url, quality = state.quality, 
   const fromRetry = options !== null;
   const chosen = options || downloadOptions(), effectiveQuality = chosen.downloadMode === 'audio' ? 'max' : quality;
   const key = downloadKey(input, effectiveQuality, chosen);
-  if (!fromRetry && state.readyDownload?.key === key && seconds(state.readyDownload.expiresAt) > Date.now() + 5000) {
+  const prepared = !fromRetry && state.readyDownload?.key === key && seconds(state.readyDownload.expiresAt) > Date.now() + 5000;
+  // Download can follow a Moises export. Adopt that same job on iPhone
+  // instead of sending its browser ticket to Files.
+  const nativeSave = window.VisionNative?.isNative && delivery === 'save';
+  if (prepared && !nativeSave) {
     if (delivery === 'save' && state.readyDownload.photos) return shareVideo(state.readyDownload);
     if (delivery === 'save') triggerBrowserSave(state.readyDownload.url, state.readyDownload.filename);
     return;
   }
   // Repeated taps must not create duplicate server jobs or duplicate downloads.
-  const existing = [state.queuedDownload, state.submittingDownload, ...state.autoSaveJobs.values()].find(intent => intent?.key === key);
+  // Upgrade a still-preparing Moises export to a native transfer. Removing
+  // its browser intent also invalidates a ticket response already in flight.
+  const preparing = nativeSave && [...state.autoSaveJobs].find(([, intent]) =>
+    intent.key === key && intent.delivery === 'moises');
+  if (preparing) state.autoSaveJobs.delete(preparing[0]);
+  const existing = [state.queuedDownload, state.submittingDownload, ...state.autoSaveJobs.values(), ...state.nativeTransfers.values()].find(intent => intent?.key === key);
   if (existing) { if (delivery === 'save') existing.delivery = 'save'; renderDownloadStatus(); return; }
   state.downloadError = '';
-  state.queuedDownload = {key, input, quality:effectiveQuality, options:chosen, fromRetry, delivery};
+  state.nativePostJob = null;
+  state.queuedDownload = {key, input, quality:effectiveQuality, options:chosen, fromRetry, delivery,
+    preparedId:preparing ? preparing[0] : prepared && nativeSave ? state.readyDownload.id : undefined};
   renderDownloadStatus(); void flushDownloadQueue();
 }
 function validateTicketURL(job, ticket) {
@@ -817,14 +840,79 @@ function validateTicketURL(job, ticket) {
   }
   return url;
 }
+// A completed local save never makes the failed server job downloadable.
+// Keep the server record intact and show the phone outcome separately.
+function nativeFileReady(job) {
+  return ['photos', 'files', 'ready', 'photosDenied', 'photosRestricted'].includes(state.nativeStatuses.get(job.id));
+}
+function nativeOutcome(job) {
+  const status = state.nativeStatuses.get(job.id);
+  switch (status) {
+    case 'photos': return 'Saved to Photos on this iPhone.';
+    case 'files': return 'Saved to Files on this iPhone.';
+    case 'ready': return 'Downloaded to iPhone. Open Vision Downloads for save options.';
+    case 'photosDenied': return 'Downloaded to iPhone. Allow Vision to add to Photos in Settings.';
+    case 'photosRestricted': return 'Downloaded to iPhone. Photos access is restricted on this device.';
+    case 'recovering': return 'Checking Instagram on this iPhone…';
+    case 'cancelled': return 'iPhone transfer cancelled.';
+    case 'active': return job.status === 'complete' ? 'Transferring to iPhone…' : '';
+    case 'failed': return job.status === 'error' ? '' : 'iPhone transfer failed. Open Vision Downloads to retry.';
+    default: return '';
+  }
+}
+function reportNativeDownload() {
+  const watched = state.nativePostJob, sourceJob = watched && getJob(watched.id);
+  if (!sourceJob || (!watched.fromRetry && watched.key !== currentDownloadKey())) return;
+  const local = nativeOutcome(sourceJob);
+  const failed = local ? state.nativeStatuses.get(watched.id) === 'failed' : sourceJob.status === 'error';
+  const text = local || (ACTIVE.has(sourceJob.status) ? 'Download accepted. Vision will transfer it in the background when ready.'
+    : sourceJob.status === 'complete' ? 'File ready on FUPCJ Server. Check Vision Downloads for the iPhone transfer.'
+    : sourceJob.error || 'Download ' + sourceJob.status + '.');
+  if (watched.announced === text) return;
+  watched.announced = text;
+  notice(text, failed);
+  if (!watched.fromRetry && sourceJob.status === 'error' && !local && !watched.offered) {
+    watched.offered = true;
+    void offerPostHelp(watched.input, sourceJob.error, true);
+  } else if (local && !failed) {
+    watched.offered = false;
+    $('postHelp').hidden = true;
+  }
+}
+async function checkNativeTransfers() {
+  if (!window.VisionNative?.isNative && !state.nativePostJob) return;
+  reportNativeDownload(); // Older Vision versions only report server state.
+  const query = window.VisionNative?.vortexJobStatuses;
+  const epoch = accountEpoch(), poll = ++state.nativePoll;
+  // Keep checking transfers adopted here even if a lost server connection
+  // leaves a stale "queued" or "processing" snapshot. Prefer them to history.
+  const ids = state.jobs.filter(job => job.kind === 'download' && (state.nativeTransfers.has(job.id) || !ACTIVE.has(job.status)))
+    .sort((a, b) => Number(state.nativeTransfers.has(b.id)) - Number(state.nativeTransfers.has(a.id)) ||
+      Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 50).map(job => job.id);
+  if (typeof query === 'function' && ids.length) {
+    let statuses;
+    // A transient bridge failure says nothing about an in-flight transfer.
+    // Keep duplicate protection until the phone can report its status.
+    try { statuses = await query(ids); } catch { return; }
+    if (epoch !== accountEpoch() || poll !== state.nativePoll || !user()) return;
+    if (statuses) {
+      let changed = false;
+      for (const id of ids) {
+        if (!getJob(id) || state.nativeStatuses.get(id) === statuses?.[id]) continue;
+        if (statuses?.[id]) state.nativeStatuses.set(id, statuses[id]);
+        else state.nativeStatuses.delete(id);
+        changed = true;
+      }
+      if (changed) { reportNativeDownload(); renderJobs(); renderProcessing(); }
+    }
+  }
+  for (const id of state.nativeTransfers.keys()) {
+    if (!ACTIVE.has(getJob(id)?.status) && !['active','recovering'].includes(state.nativeStatuses.get(id))) state.nativeTransfers.delete(id);
+  }
+}
 function checkAutoSaves() {
   if (document.hidden) return; // Browser downloads should not fire from hidden tabs.
-  // Native transfers use the iPhone download manager, outside autoSaveJobs.
-  const watched = state.nativePostJob, sourceJob = watched && getJob(watched.id);
-  if (sourceJob && !ACTIVE.has(sourceJob.status)) {
-    state.nativePostJob = null;
-    if (sourceJob.status === 'error' && watched.key === currentDownloadKey()) offerPostHelp(watched.input, sourceJob.error, true);
-  }
+  void checkNativeTransfers();
   for (const [id, intent] of state.autoSaveJobs) {
     if (intent.delivering) continue;
     const job = getJob(id);
@@ -1110,23 +1198,35 @@ function renderJobs() {
     const thumbURL = safeURL(job.media?.thumbnail || job.thumbnail);
     sourceLink(row.firstElementChild, job.media?.url || job.input, titleFor(job));
     if (row.dataset.thumbnail !== thumbURL) { row.firstElementChild.replaceChildren(thumbnail(thumbURL)); row.dataset.thumbnail = thumbURL; }
-    row.classList.toggle('active', ACTIVE.has(job.status));
+    row.classList.toggle('active', ACTIVE.has(job.status) && !nativeFileReady(job));
     row.querySelector('.item-title').textContent = titleFor(job);
     const audio = job.downloadMode === 'audio' || job.media?.mediaType === 'audio';
     row.querySelector('.item-meta').textContent = [sourceLabel(job.media) || job.source || job.engine, (job.format || job.filename?.split('.').pop() || (audio ? job.audioFormat : job.videoFormat) || '').toUpperCase(), audio ? 'Audio' : job.quality ? {small:'Small', balanced:'Balanced', max:'Max'}[job.quality] || job.quality : '', sizeLabel(job.size)].filter(Boolean).join(' · ');
-    const status = row.querySelector('.item-status'); status.classList.toggle('error', job.status === 'error');
+    const local = nativeOutcome(job);
+    const status = row.querySelector('.item-status'); status.classList.toggle('error', local ? state.nativeStatuses.get(job.id) === 'failed' : job.status === 'error');
     const progress = typeof job.progress === 'number' && Number.isFinite(job.progress) ? ' · ' + Math.round(job.progress) + '%' : '';
-    status.textContent = job.status === 'error' ? job.error || 'Download failed' : job.status === 'complete' ? 'Ready to save' : job.status === 'expired' ? 'File deleted after five days' : job.status === 'cancelled' ? 'Cancelled' : (job.phase || (job.status === 'queued' ? 'Queued on FUPCJ Server' : 'Processing on FUPCJ Server')) + progress;
-    const expiry = row.querySelector('.item-expiry'); expiry.textContent = job.status === 'complete' && job.expiresAt ? expiryLabel(job.expiresAt) : '';
+    status.textContent = local || (job.status === 'error' ? job.error || 'Download failed' : job.status === 'complete' ? 'Ready to save' : job.status === 'expired' ? 'File deleted after five days' : job.status === 'cancelled' ? 'Cancelled' : (job.phase || (job.status === 'queued' ? 'Queued on FUPCJ Server' : 'Processing on FUPCJ Server')) + progress);
+    const expiry = row.querySelector('.item-expiry');
+    expiry.textContent = job.status === 'complete' && job.expiresAt
+      ? (nativeFileReady(job) ? 'Server copy · ' : '') + expiryLabel(job.expiresAt) : '';
     row.querySelector('button').setAttribute('aria-label', 'Actions for ' + titleFor(job));
     // Keep existing nodes in place so polling never steals keyboard focus.
     if (list.children[position] !== row) list.insertBefore(row, list.children[position] || null);
   }
   for (const row of existing.values()) row.remove();
   renderHistory();
-  if (state.actionId) { const job = getJob(state.actionId); if (!job && $('actionDialog').open) $('actionDialog').close(); }
+  if (state.actionId && $('actionDialog').open) {
+    const job = getJob(state.actionId);
+    if (!job) $('actionDialog').close();
+    else if (nativeFileReady(job) && $('actionStatus').dataset.nativeOutcome !== nativeOutcome(job)) {
+      $('actionStatus').dataset.nativeOutcome = $('actionStatus').textContent = nativeOutcome(job);
+      $('cancelJob').hidden = $('postAction').hidden = true;
+    }
+  }
 }
 function historyStatus(job) {
+  const local = nativeOutcome(job);
+  if (local) return local;
   if (job.status === 'complete') return job.resultReady ? 'Ready' : 'Finished';
   if (job.status === 'expired') return 'Expired';
   if (job.status === 'error') return 'Failed';
@@ -1168,7 +1268,7 @@ function renderHistory() {
     row.querySelector('.history-item-title').textContent = titleFor(job);
     const format = (job.format || job.filename?.split('.').pop() || (job.downloadMode === 'audio' ? job.audioFormat : job.videoFormat) || '').toUpperCase();
     row.querySelector('.history-item-meta').textContent = [historyStatus(job), format, historyDate(job)].filter(Boolean).join(' · ');
-    row.classList.toggle('active', ACTIVE.has(job.status));
+    row.classList.toggle('active', ACTIVE.has(job.status) && !nativeFileReady(job));
     row.querySelector('.history-info').setAttribute('aria-label', 'Open actions for ' + titleFor(job));
     row.querySelector('.history-actions').setAttribute('aria-label', 'More actions for ' + titleFor(job));
     if (list.children[position] !== row) list.insertBefore(row, list.children[position] || null);
@@ -1183,7 +1283,7 @@ function terminalText(text) {
   state.terminalTimer = setTimeout(() => { line.textContent = state.terminal; line.className = 'arrive'; }, 180);
 }
 function renderProcessing() {
-  const inspectJob = getJob(state.inspectId), job = (!state.quietInspection && !state.appendSearch && inspectJob && ACTIVE.has(inspectJob.status) ? inspectJob : null) || state.jobs.find(item => item.kind === 'download' && state.sessionJobs.has(item.id) && ACTIVE.has(item.status));
+  const inspectJob = getJob(state.inspectId), job = (!state.quietInspection && !state.appendSearch && inspectJob && ACTIVE.has(inspectJob.status) ? inspectJob : null) || state.jobs.find(item => item.kind === 'download' && state.sessionJobs.has(item.id) && ACTIVE.has(item.status) && !nativeFileReady(item));
   $('processing').hidden = !job;
   if (!job) return;
   terminalText(job.phase || (job.status === 'queued' ? 'Queued on FUPCJ Server' : 'Processing media on FUPCJ Server'));
@@ -1258,7 +1358,7 @@ async function prepareTicket(job, epoch = state.actionEpoch) {
       try { await window.VisionNative.adoptVortexJob(job.id); await window.VisionNative.openDownloads(); }
       catch (error) { if (actionCurrent(job.id, epoch)) $('actionStatus').textContent = error.message || 'Open Downloads to retry this file.'; }
     };
-    $('actionStatus').textContent = 'Save with Vision for Photos or a Files destination.';
+    $('actionStatus').textContent = nativeOutcome(job) || 'Save with Vision for Photos or a Files destination.';
     return;
   }
   $('saveFile').onclick = handleSaveFile;
@@ -1279,13 +1379,15 @@ async function openActions(id) {
   $('reexportMode').value = job.media?.mediaType === 'audio' || job.downloadMode === 'audio' ? 'audio' : 'video';
   $('reexportQuality').value = ['small', 'balanced', 'max'].includes(job.quality) ? job.quality : 'balanced';
   updateReexportOptions(job);
-  const post = job.status === 'error' && vortexRestrictedPost(job.input, job.error);
+  const post = !nativeFileReady(job) && job.status === 'error' && vortexRestrictedPost(job.input, job.error);
   $('postAction').hidden = !post;
   $('postAction').textContent = post ? post.provider + ' video options' : '';
   $('postAction').onclick = post ? () => showPostOptions(post) : null;
-  $('actionTitle').textContent = titleFor(job); $('actionStatus').textContent = job.error || job.phase || '';
+  $('actionTitle').textContent = titleFor(job);
+  $('actionStatus').dataset.nativeOutcome = nativeOutcome(job);
+  $('actionStatus').textContent = nativeOutcome(job) || job.error || job.phase || '';
   $('saveFile').hidden = true; $('saveFile').removeAttribute('href'); $('shareFile').hidden = true; $('shareFile').disabled = false; $('shareFile').textContent = 'Prepare to share';
-  $('retryJob').hidden = ACTIVE.has(job.status) || job.kind === 'inspect' || !safeURL(job.media?.url || job.input); $('cancelJob').hidden = !ACTIVE.has(job.status); $('cancelJob').textContent = job.kind === 'inspect' ? 'Cancel lookup' : 'Cancel download';
+  $('retryJob').hidden = ACTIVE.has(job.status) || job.kind === 'inspect' || !safeURL(job.media?.url || job.input); $('cancelJob').hidden = !ACTIVE.has(job.status) || nativeFileReady(job); $('cancelJob').textContent = job.kind === 'inspect' ? 'Cancel lookup' : 'Cancel download';
   $('deleteJob').hidden = job.kind === 'inspect'; $('deleteJob').disabled = false; $('cancelJob').disabled = false;
   if (!$('actionDialog').open) $('actionDialog').showModal();
   if (job.status === 'complete' && job.resultReady) {
@@ -1330,6 +1432,8 @@ async function deleteAction() {
     if (epoch !== accountEpoch()) return;
     state.deletedIds.add(id); state.revision++; state.olderJobs.delete(id);
     state.sessionJobs.delete(id); state.autoSaveJobs.delete(id);
+    state.nativeTransfers.delete(id); state.nativeStatuses.delete(id);
+    if (state.nativePostJob?.id === id) { state.nativePostJob = null; notice(); }
     if (state.readyDownload?.url && new URL(state.readyDownload.url, BACKEND).pathname === '/api' + jobPath(id) + '/file') state.readyDownload = null;
     state.jobs = state.jobs.filter(item => item.id !== id);
     if (state.cursor === id) { state.cursor = null; state.olderLoaded = false; state.olderJobs.clear(); scheduleRefresh(500); }

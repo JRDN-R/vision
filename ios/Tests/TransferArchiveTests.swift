@@ -56,7 +56,7 @@ final class TransferArchiveTests: XCTestCase {
         XCTAssertThrowsError(try TransferArchive.unpack(oversized, into: root))
         let serverError = try archive(prefix: "{\"type\":\"error\",\"message\":\"Source is unavailable\"}\n")
         XCTAssertThrowsError(try TransferArchive.unpack(serverError, into: root)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("Source is unavailable"))
+            XCTAssertEqual(error.localizedDescription, "Source is unavailable")
         }
         let tooLarge = try archive(size: 2 * 1024 * 1024 * 1024 + 1)
         XCTAssertThrowsError(try TransferArchive.unpack(tooLarge, into: root))

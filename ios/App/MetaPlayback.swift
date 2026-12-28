@@ -67,8 +67,11 @@ enum MetaPlayback {
           const dialog = box.matches('[role="dialog"],[aria-modal="true"],dialog');
           if (box.querySelector('video,article,main')) break;
           const text = normalize(box.innerText);
+          // Adjacent buttons can read as "Sign upLog in" in innerText.
+          const hasLogin = () => [...box.querySelectorAll(control)].some(el =>
+            shown(el) && normalize(el.innerText || el.getAttribute('aria-label')) === 'log in');
           if (/never miss a post from /.test(text) && /sign up for instagram to stay in the loop/.test(text) &&
-              /\bsign up\b/.test(text) && /\blog in\b/.test(text) &&
+              /\bsign up\b/.test(text) && (/\blog in\b/.test(text) || hasLogin()) &&
               !/confirm your identity|verification code|security code|enter your password/.test(text)) {
             candidates.add(target);
             break;

@@ -41,7 +41,7 @@ enum TransferArchive {
             catch { throw VortexClientError.invalidArchive("invalid transport metadata") }
             switch frame.type {
             case "progress": continue
-            case "error": throw VortexClientError.invalidArchive(String((frame.message ?? "The server could not finish this download.").prefix(600)))
+            case "error": throw VortexClientError.serverFailure(String((frame.message ?? "The server could not finish this download.").prefix(600)))
             case "file": metadata = frame
             default: throw VortexClientError.invalidArchive("unknown transport frame")
             }

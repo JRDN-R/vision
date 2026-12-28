@@ -35,6 +35,9 @@ MEDIA_DEMUXERS = "mov,matroska,webm,ogg,mp3,aac,flac,wav,avi,mpegts,mpeg,m4v,h26
 SPOTIFY_NOTE = "Spotify supplies track metadata. Audio is matched from YouTube Music or YouTube; it is not the original Spotify stream."
 SEARCH_PAGE_SIZE = 8
 DEFAULT_MAX_DURATION = 32 * 60 * 60
+# FFmpeg's two-second VBV buffer is a signed 32-bit bit count. Keep its
+# ceiling practical even when a short clip has the full 2 GiB allowance.
+MAX_H264_RATE = 100_000_000
 EVENT_STREAM = sys.stdout
 SUBPROCESS_FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # Prefer a stream-copyable H.264/AAC source at the SAME resolution and fps.
@@ -407,7 +410,7 @@ def export_media(artifact, media, request, *, stem='export'):
                 # Source-size selection alone cannot bound an H.264 encode.
                 # Constrain its bitrate using the FULL recording's duration;
                 # retain the hard byte guard and complete-file verification.
-                video_rate = int(cap_bytes * .94 * 8 / duration - audio_rate)
+                video_rate = int(min(MAX_H264_RATE, cap_bytes * .94 * 8 / duration - audio_rate))
                 if video_rate < 64_000:
                     raise WorkerError('The complete video cannot fit the server size limit. Try audio instead.', category='file_size_limit')
                 command += ['-maxrate', str(video_rate), '-bufsize', str(video_rate * 2)]
@@ -427,9 +430,10 @@ def export_media(artifact, media, request, *, stem='export'):
                     process.kill()
                     raise WorkerError('The converted file exceeds the server download size limit. Choose a smaller video quality or compressed audio format.')
             if process.wait() != 0:
-                raise WorkerError('This media could not be converted to ' + extension.upper() + '. Check that the source contains the selected video or audio track.')
+                raise WorkerError('This media could not be converted to ' + extension.upper() + '. Check that the source contains the selected video or audio track.',
+                                  category='conversion_failed')
     except OSError as exc:
-        raise WorkerError('FFmpeg could not start. Update Vision PC before converting media.') from exc
+        raise WorkerError('FFmpeg could not start. Update Vision PC before converting media.', category='missing_dependency') from exc
     if not output.is_file() or not 0 < output.stat().st_size <= cap_bytes:
         raise WorkerError('The converted file is empty or exceeds the server download size limit.')
     converted = probe_file(output, ffmpeg, directory)
@@ -1168,6 +1172,26 @@ def run(request):
     return race(dict(request, input=value))
 
 
+def start_public_driver(stack, directory):
+    import tempfile
+    try:
+        cache = directory / 'cache'
+        cache.mkdir(mode=0o700, exist_ok=True)
+        for path in (directory, cache):
+            with tempfile.TemporaryFile(dir=path) as test:
+                test.write(b'ok')
+    except OSError:
+        raise WorkerError('Browser profile unavailable.', category='instagram_profile') from None
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        raise WorkerError('Playwright is unavailable.', category='instagram_playwright') from None
+    try:
+        return stack.enter_context(sync_playwright())
+    except Exception:
+        raise WorkerError('Playwright driver unavailable.', category='instagram_driver') from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", required=True)
@@ -1190,10 +1214,16 @@ def main():
                 # Bootstrap the local driver before guarding sockets. Windows
                 # asyncio uses a loopback socket pair for its wakeup pipe.
                 # No browser or page is opened until both guards are active.
-                from playwright.sync_api import sync_playwright
-                playwright = stack.enter_context(sync_playwright())
+                playwright = start_public_driver(stack, Path(request['directory']))
             install_network_guard()
-            if request.get('profileMedia') is True:
+            if playwright and request.get('_browserCheck') is True:
+                from vortex_browser import BrowserFailure, public_instagram
+                try:
+                    channel = public_instagram(playwright, 'https://www.instagram.com/reel/VortexProbe/', check_only=True)
+                except BrowserFailure as exc:
+                    raise WorkerError('Instagram browser check failed.', category=str(exc)) from None
+                emit(complete=True, channel=channel)
+            elif request.get('profileMedia') is True:
                 # Never include signed links in the command line, request.json,
                 # event stream, or generic provider failure messages.
                 try:

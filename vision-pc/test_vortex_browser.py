@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import vortex_browser as browser
 
@@ -23,6 +23,41 @@ def fixture(video_id=205, duration=19, encoding='xpv_progressive.FACEBOOK.sd'):
 
 
 class ProfileBrowserTests(unittest.TestCase):
+    def test_windows_channel_fallback_preserves_sandbox_and_proxy(self):
+        pw = Mock()
+        pw.chromium.launch.side_effect = [FileNotFoundError('private'), 'engine']
+        with patch.object(browser.os, 'name', 'nt'):
+            self.assertEqual(browser._launch_public(pw, 3456), ('engine', 'msedge'))
+        calls = pw.chromium.launch.call_args_list
+        self.assertEqual([c.kwargs['channel'] for c in calls], ['chrome', 'msedge'])
+        for c in calls:
+            self.assertTrue(c.kwargs['chromium_sandbox'])
+            self.assertTrue(c.kwargs['headless'])
+            self.assertEqual(c.kwargs['proxy'], {'server': 'http://127.0.0.1:3456', 'bypass': '<-loopback>'})
+            self.assertIn('--disable-quic', c.kwargs['args'])
+            self.assertIn('--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', c.kwargs['args'])
+            self.assertIn('--force-webrtc-ip-handling-policy=disable_non_proxied_udp', c.kwargs['args'])
+
+    def test_launch_errors_are_fixed_codes(self):
+        for error, code in [(FileNotFoundError(FILE), 'instagram_executable'),
+                            (PermissionError(FILE), 'instagram_permission'),
+                            (TimeoutError(FILE), 'instagram_launch_timeout'),
+                            (Exception(FILE + ' exitCode=1002'), 'instagram_edge_exit'),
+                            (Exception(FILE), 'instagram_browser')]:
+            pw = Mock()
+            pw.chromium.launch.side_effect = [FileNotFoundError(FILE), error]
+            with patch.object(browser.os, 'name', 'nt'), self.assertRaises(browser.BrowserFailure) as caught:
+                browser._launch_public(pw, 3456)
+            self.assertEqual(str(caught.exception), code)
+            self.assertIsNone(caught.exception.__context__)
+
+    @unittest.skipUnless(os.environ.get('VORTEX_TEST_CHROMIUM'), 'set VORTEX_TEST_CHROMIUM to run Playwright')
+    def test_startup_renders_and_checks_connect_without_external_network(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw, patch('vortex_egress.connect_public') as connect:
+            self.assertIn(browser.public_instagram(pw, REEL, check_only=True), ('chrome', 'msedge', 'chromium'))
+            connect.assert_not_called()
+
     def test_mixed_progressive_encoding_requires_direct_instagram_player(self):
         def url(**details):
             return fixture(encoding=MIXED, **details).replace(FILE, VIDEO)
@@ -296,7 +331,7 @@ class ProfileBrowserTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             path = os.environ['VORTEX_TEST_CHROMIUM']
-            engine = pw.chromium.launch(executable_path=None if path == 'installed' else path)
+            engine = pw.chromium.launch(executable_path=None if path == 'installed' else path, chromium_sandbox=True)
             page = engine.new_page()
             browser._guard(page.context, page, 'facebook')
             requests = []

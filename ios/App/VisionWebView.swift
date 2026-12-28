@@ -29,7 +29,14 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         guard let previous = instagram else { return }
         instagram = nil
         previous.model.close()
-        if let record = previous.record { DownloadManager.shared.finishInstagramRetry(record) }
+        if let record = previous.record {
+            if result == "exported" {
+                _ = try? DownloadStore.shared.update(id: record.id) { item in
+                    item.finishRecovery(for: record, uid: NativeSession.currentUID, asset: nil)
+                }
+            }
+            DownloadManager.shared.finishInstagramRetry(record)
+        }
         previous.reply?(result)
     }
     private let google = GoogleSignIn()
@@ -302,6 +309,23 @@ final class VisionWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
             endInstagramCheck()
             privatePost = post
             replyHandler(true, nil)
+        case "vortexJobStatuses":
+            // Return only coarse status for caller-supplied job IDs. Never
+            // expose the video location, Photos identifier or account history.
+            guard isVortex, let uid = NativeSession.currentUID,
+                  let ids = body["jobIDs"] as? [String], ids.count <= 50,
+                  ids.allSatisfy({ $0.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil }) else {
+                replyHandler(nil, "Invalid Vortex status request."); return
+            }
+            let downloads = DownloadManager.shared
+            let requested = Set(ids)
+            let recovering = Set(downloads.instagramRetries.map(\.requestID))
+            var result: [String: String] = [:]
+            for record in downloads.records where record.uid == uid {
+                guard let id = record.jobID, requested.contains(id) else { continue }
+                result[id] = record.workspaceStatus(recovering: recovering.contains(record.requestID))
+            }
+            replyHandler(result, nil)
         case "vortexJob":
             guard let id = body["jobID"] as? String, id.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil else {
                 replyHandler(nil, "Invalid Vortex job."); return

@@ -364,7 +364,19 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
             }
         }
         if ($CheckVortex) {
-            $Health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/health' -Headers (Get-LocalDiagnosticHeaders $Configuration) -TimeoutSec 10
+            # The running task checks the actual driver, sandboxed renderer and
+            # offline CONNECT relay using the same private profile as an attempt.
+            $Deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+                $Health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/health' -Headers (Get-LocalDiagnosticHeaders $Configuration) -TimeoutSec 10
+                $BrowserCheck = $Health.vortex.instagramBrowserCheck
+                if ($BrowserCheck -ne 'pending') { break }
+                Start-Sleep -Seconds 1
+            } while ([DateTime]::UtcNow -lt $Deadline)
+            if ($BrowserCheck -notin 'chrome','msedge','chromium') {
+                if ($BrowserCheck -notmatch '^[a-z_]{1,48}$') { $BrowserCheck = 'unavailable' }
+                throw "Vortex browser check failed under the processor account ($BrowserCheck). Check the Vortex tools and system-wide Chrome or Edge installation."
+            }
             if ($Health.vortex.ready -ne $true -or $Health.vortex.engines.'yt-dlp' -ne $true -or $Health.vortex.engines.'gallery-dl' -ne $true -or $Health.vortex.engines.instaloader -ne $true -or $Health.vortex.engines.spotdl -ne $true -or $Health.vortex.engines.'instagram-web' -ne $true) {
                 throw 'The processor did not confirm all Vortex engines.'
             }

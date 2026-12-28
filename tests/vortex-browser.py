@@ -772,12 +772,61 @@ def verify_instagram_recovery(browser):
     print('Instagram recovery: one local check, Photos, stale input, restrictions and login fallback passed', flush=True)
 
 
+def verify_native_transfer_status(browser):
+    """A simulated native result must reconcile with the matching web job."""
+    api = Fixture()
+    context = browser.new_context(viewport={'width':390, 'height':844}, has_touch=True)
+    context.add_init_script("localStorage.setItem('__fixtureUID','alice')")
+    context.route('**/*', api.route)
+    page = context.new_page()
+    page.set_default_timeout(7000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(URL)
+    page.locator('#connectionStatus').get_by_text('Connected to FUPCJ Server').wait_for()
+    page.evaluate("""() => {
+      window.adopted = []; window.localResult = 'active';
+      window.VisionNative = {isNative:true,
+        adoptVortexJob: async id => adopted.push(id),
+        vortexJobStatuses: async ids => Object.fromEntries(ids.filter(id => adopted.includes(id)).map(id => [id, localResult])),
+        checkInstagramPost() { throw Error('Unexpected second lookup'); }};
+    }""")
+    reel = 'https://www.instagram.com/reel/Fixture1/'
+    source = page.locator('#sourceInput')
+    source.fill(reel)
+    source.press('Enter')
+    submitted(page)
+    lookup = api.jobs['alice'][0]
+    lookup.update(status='complete', media={**VIDEO, 'source':'Instagram', 'url':reel, 'thumbnail':''})
+    refresh(page)
+    download = page.locator('#downloadButton')
+    download.click()
+    job = next_job(page, api, lookup['id'])
+    page.locator('#notice').get_by_text('Download accepted', exact=False).wait_for()
+    download.click()
+    job.update(status='error', error='The server could not start its Instagram browser.')
+    for status, message in [('failed', job['error']), ('recovering', 'Checking Instagram on this iPhone'),
+                            ('photos', 'Saved to Photos on this iPhone')]:
+        page.evaluate('value => window.localResult = value', status)
+        refresh(page)
+        for selector in ('#notice', '#activityList .item-status'):
+            page.locator(selector).get_by_text(message, exact=False).wait_for()
+    assert job['status'] == 'error' and len(api.jobs['alice']) == 2
+    assert page.evaluate('adopted') == [job['id']]
+    assert page.locator('#postHelp').is_hidden()
+    assert 'Saved to Photos' in page.locator('#historyList .history-item-meta').text_content()
+    assert not errors and not api.unexpected and not api.source_visits
+    context.close()
+    print('Native transfer UI: failure, local recovery and a simulated Photos confirmation passed', flush=True)
+
+
 def run():
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
         options = {'executable_path': os.environ['CHROMIUM_PATH']} if os.environ.get('CHROMIUM_PATH') else {}
         browser = pw.chromium.launch(headless=True, **options)
         verify_instagram_recovery(browser)
+        verify_native_transfer_status(browser)
         verify_safari_chooser(browser)
         verify_delayed_auth_restore(browser)
         verify_login_gateway(browser)
@@ -810,7 +859,7 @@ def run():
             assert page.locator('#selection').is_hidden() and page.locator('#processing').is_hidden()
             assert page.locator('#mediaInfo').inner_text() == ''
             # The menu reports the web release, not an assumed Windows version.
-            assert page.locator('#vortexVersion').text_content() == 'v1.0.7'
+            assert page.locator('#vortexVersion').text_content() == 'v1.0.8'
             assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.1'
             if width == 1280:
                 verify_local_video_links(page, api)
@@ -818,7 +867,7 @@ def run():
                 api.server_version = '1.0.2'
                 refresh(page)
                 assert page.locator('#serverVersion').text_content() == 'Vortex server: v1.0.2'
-                assert page.locator('#vortexVersion').text_content() == 'v1.0.7'
+                assert page.locator('#vortexVersion').text_content() == 'v1.0.8'
                 # Missing versions on older servers and malformed data
                 # are neutral; they neither block history nor inject markup.
                 for value in (None, '', '<img src=x onerror=alert(1)>', {'version':'1.0.1'}):
@@ -1227,7 +1276,7 @@ def run():
             assert page.locator('#navigation nav [aria-current]').count() == 0, 'Vortex should not link to itself'
             assert page.locator('#navigation .nav-brand-name').inner_text() == 'Vortex'
             version = page.locator('#navigation #vortexVersion')
-            assert version.inner_text() == 'v1.0.7'
+            assert version.inner_text() == 'v1.0.8'
             assert version.get_attribute('aria-label') == 'Vortex web app version ' + version.inner_text().removeprefix('v')
             name_box = page.locator('#navigation .nav-brand-name').bounding_box()
             version_box = version.bounding_box()

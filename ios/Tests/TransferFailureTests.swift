@@ -33,6 +33,65 @@ final class TransferFailureTests: XCTestCase {
         XCTAssertEqual(record.lastError, "This operation took too long.")
     }
 
+    @MainActor
+    func testHTTP410UsesBoundedServerReasonAndCanTriggerInstagramRecovery() throws {
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: location) }
+        let reason = "The server could not start its Instagram browser."
+        try JSONSerialization.data(withJSONObject: ["error": reason]).write(to: location)
+        var record = transfer()
+        record.sourceURL = "https://www.instagram.com/reel/Ab_12/"
+        let failure = TransferFailure.httpError(410, at: location)
+        TransferFailure.apply(failure, sessionIdentifier: "session", to: &record)
+        XCTAssertEqual(record.lastError, reason)
+        XCTAssertNotNil(InstagramRecovery.candidate(record, uid: record.uid))
+        XCTAssertEqual(record.workspaceStatus(recovering: true), "recovering")
+        XCTAssertEqual(record.workspaceStatus(recovering: false), "failed")
+        record.status = .ready
+        XCTAssertEqual(record.workspaceStatus(recovering: false), "ready")
+        record.status = .saved
+        record.savedAssetIdentifier = "local-only"
+        XCTAssertEqual(record.workspaceStatus(recovering: false), "photos")
+        for body in [Data("<html>Error</html>".utf8), Data(repeating: 65, count: 9000)] {
+            try body.write(to: location)
+            XCTAssertTrue(TransferFailure.httpError(410, at: location).message.contains("HTTP 410"))
+        }
+        XCTAssertTrue(TransferFailure.httpError(503, at: location).message.contains("busy"))
+    }
+
+    func testOnlyReadyLocalVideosIndicatePhotosPermissionProblems() {
+        var record = transfer()
+        record.status = .ready
+        record.localFilename = "test.mp4"
+        XCTAssertEqual(record.workspaceStatus(recovering: false, photoAccess: .denied), "photosDenied")
+        XCTAssertEqual(record.workspaceStatus(recovering: false, photoAccess: .restricted), "photosRestricted")
+        XCTAssertEqual(record.workspaceStatus(recovering: false, photoAccess: .authorized), "ready")
+        record.mode = .audio
+        record.localFilename = "test.m4a"
+        XCTAssertEqual(record.workspaceStatus(recovering: false, photoAccess: .denied), "ready")
+    }
+
+    func testLocalRecoveryCommitsOnceForTheOriginalAttemptAndAccount() {
+        var original = transfer()
+        original.status = .failed
+        original.lastError = "No playable video"
+        var current = original
+        current.finishRecovery(for: original, uid: "different", asset: "foreign")
+        XCTAssertEqual(original, current)
+        current.retryAttempt += 1
+        current.finishRecovery(for: original, uid: original.uid, asset: "stale")
+        XCTAssertEqual(current.status, .failed)
+        current = original
+        current.finishRecovery(for: original, uid: original.uid, asset: nil)
+        XCTAssertEqual(current.workspaceStatus(recovering: false), "files")
+        XCTAssertNil(current.lastError)
+        current = original
+        current.finishRecovery(for: original, uid: original.uid, asset: "local")
+        current.finishRecovery(for: original, uid: original.uid, asset: nil)
+        XCTAssertEqual(current.workspaceStatus(recovering: false), "photos")
+        XCTAssertEqual(current.savedAssetIdentifier, "local")
+    }
+
     func testCancellationBeforePollingUsesServerFailure() throws {
         var record = transfer()
         TransferFailure.apply(cancelled, sessionIdentifier: "session", job: try job(), to: &record)

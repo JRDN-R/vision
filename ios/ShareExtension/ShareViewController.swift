@@ -340,10 +340,16 @@ private final class ShareTransferDelegate: NSObject, URLSessionDownloadDelegate 
               let record = try? DownloadStore.shared.record(sessionIdentifier: identifier),
               record.uid == NativeSession.currentUID, record.status != .cancelled else { return }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
-        do {
-            guard (200..<300).contains(status) else {
-                throw VortexAPIError(message: "The transfer could not start (HTTP \(status)). Open Vision to retry; the server job is preserved.", statusCode: status)
+        guard (200..<300).contains(status) else {
+            let error = TransferFailure.httpError(status, at: location)
+            Task {
+                if let failed = await TransferFailure.reconcile(error, sessionIdentifier: identifier) {
+                    await CompletionNotification.sendFailure(failed)
+                }
             }
+            return
+        }
+        do {
             let archive = try TransferCompletion.preserve(location, record: record)
             Task {
                 do {

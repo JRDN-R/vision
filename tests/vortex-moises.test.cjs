@@ -449,6 +449,145 @@ test('a failed native download can offer the original post without resubmitting 
   assert.equal(h.calls.length, 0);
 });
 
+test('a native failure replaces the acceptance notice and a later local save stays separate from the server job', async () => {
+  const h = harness({ios:true}), checks = [], adoptions = [];
+  h.sandbox.window.VisionNative = {isNative:true, adoptVortexJob:async id=>adoptions.push(id),
+    checkInstagramPost:async url=>checks.push(url)};
+  h.ready();
+  h.sandbox.fixtureMedia.url = 'https://www.instagram.com/reel/abc/';
+  h.evaluate("renderJobs=()=>{}; state.readyDownload=null; state.jobs=[]; downloadSelected()");
+  await tick();
+  const job = h.evaluate('state.jobs[0]');
+  assert.match(h.node('notice').textContent,/Download accepted/);
+  h.evaluate('downloadSelected()');
+  await tick();
+  assert.deepEqual(adoptions, [job.id]);
+  job.status = 'error';
+  job.error = 'The server could not start its Instagram browser.';
+  h.evaluate('checkAutoSaves()');
+  assert.equal(h.node('notice').textContent, job.error);
+  assert.equal(h.node('postHelp').hidden, false);
+  for (const [status, expected] of [['recovering', /Checking Instagram/], ['photos', /Saved to Photos/]]) {
+    h.sandbox.window.VisionNative.vortexJobStatuses = async ids => {
+      assert.deepEqual([...ids], [job.id]);
+      return {[job.id]:status};
+    };
+    await h.evaluate('checkNativeTransfers()');
+    assert.match(h.node('notice').textContent, expected);
+    assert.match(h.evaluate('historyStatus(state.jobs[0])'), expected);
+  }
+  assert.equal(job.status, 'error');
+  assert.equal(h.node('postHelp').hidden, true);
+  assert.equal(h.calls.filter(call=>call.route==='/vortex/jobs').length, 1);
+  assert.deepEqual(checks, []);
+  assert.deepEqual(h.saved, []);
+});
+
+test('a watched iPhone save can finish while the server snapshot still says queued', async () => {
+  const h = harness({ios:true});
+  h.sandbox.window.VisionNative = {isNative:true, adoptVortexJob:async()=>{},
+    vortexJobStatuses:async ids=>({[ids[0]]:'photos'})};
+  h.ready();
+  h.evaluate("renderJobs=()=>{}; state.readyDownload=null; state.jobs=[]; downloadSelected()");
+  await tick();
+  const job = h.evaluate('state.jobs[0]');
+  job.status = 'queued';
+  await h.evaluate('checkNativeTransfers()');
+  assert.equal(job.status, 'queued');
+  assert.equal(h.node('processing').hidden, true);
+  assert.match(h.node('notice').textContent, /Saved to Photos/);
+  assert.match(h.evaluate('historyStatus(state.jobs[0])'), /Saved to Photos/);
+  await h.evaluate('openActions(state.jobs[0].id)');
+  assert.equal(h.node('cancelJob').hidden, true);
+  assert.equal(h.node('actionStatus').textContent, 'Saved to Photos on this iPhone.');
+});
+
+test('confirmed local outcomes take precedence in Actions without changing server history', async () => {
+  for (const [status, text] of [['photosDenied', 'Allow Vision to add to Photos in Settings.'],
+    ['photosRestricted', 'Photos access is restricted on this device.'], ['photos', 'Saved to Photos on this iPhone.']]) {
+    const h = harness({ios:true});
+    h.sandbox.window.VisionNative = {isNative:true, vortexJobStatuses:async ids=>({[ids[0]]:status})};
+    const job = h.ready('mp4', {error:'The server could not start its Instagram browser.'});
+    h.evaluate('renderJobs=()=>{}');
+    await h.evaluate('checkNativeTransfers()');
+    for (const server of ['complete','error']) {
+      job.status = server;
+      await h.evaluate('openActions(fixtureJob.id)');
+      assert.ok(h.node('actionStatus').textContent.endsWith(text));
+      assert.equal(h.node('postAction').hidden, true);
+      assert.equal(job.status, server);
+      assert.ok(job.error);
+    }
+  }
+});
+
+test('a bridge interruption does not let a second tap duplicate the native transfer', async () => {
+  const h = harness({ios:true}), adoptions = [];
+  h.sandbox.window.VisionNative = {isNative:true, adoptVortexJob:async id=>adoptions.push(id),
+    vortexJobStatuses:async ()=>{ throw Error('Bridge interrupted'); }};
+  h.ready();
+  h.evaluate("renderJobs=()=>{}; state.readyDownload=null; state.jobs=[]; downloadSelected()");
+  await tick();
+  h.evaluate("state.jobs[0].status='complete'");
+  await h.evaluate('checkNativeTransfers()');
+  h.evaluate('downloadSelected()');
+  await tick();
+  assert.equal(adoptions.length, 1);
+  assert.equal(h.calls.filter(call=>call.route==='/vortex/jobs').length, 1);
+});
+
+test('Download adopts an in-progress Moises job on iPhone without submitting or saving twice', async () => {
+  const h = harness({ios:true}), adoptions = [];
+  h.sandbox.window.VisionNative = {isNative:true, adoptVortexJob:async id=>adoptions.push(id)};
+  h.ready();
+  h.evaluate("renderJobs=()=>{}; state.readyDownload=null; state.jobs=[]");
+  await h.click(); await tick();
+  h.evaluate("downloadSelected(); downloadSelected()");
+  await tick();
+  h.evaluate("Object.assign(state.jobs[0],{status:'complete',resultReady:true}); checkAutoSaves()");
+  await tick();
+  assert.deepEqual(adoptions, ['queued-1']);
+  assert.equal(h.calls.filter(c=>c.route==='/vortex/jobs').length, 1);
+  assert.deepEqual(h.saved, []);
+});
+
+test('Download adopts a prepared Moises job on iPhone without a browser save', async () => {
+  const h = harness({ios:true}), adoptions = [];
+  h.sandbox.window.VisionNative = {isNative:true, adoptVortexJob:async id=>adoptions.push(id)};
+  const job = h.ready();
+  h.evaluate("renderJobs=()=>{}; Object.assign(state.readyDownload,{delivery:'moises',id:fixtureJob.id}); downloadSelected(); downloadSelected()");
+  await tick();
+  assert.deepEqual(adoptions, [job.id]);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.saved, []);
+});
+
+test('only the exact relay startup error qualifies for an Instagram retry despite protected wording', async () => {
+  const h = harness({ios:true}), checks = [];
+  h.sandbox.window.VisionNative = {isNative:true,checkInstagramPost:async url=>{checks.push(url);return 'cancelled';}};
+  const post = 'https://www.instagram.com/reel/abc/';
+  const error = 'The server could not start its Instagram browser. The protected network relay failed its startup check.';
+  for (const message of [error, error+' DRM: did not return this media.', 'Protected stream did not return this media.']) {
+    h.sandbox.failure = message;
+    await h.evaluate("offerPostHelp('https://www.instagram.com/reel/abc/',failure,true,true)");
+  }
+  assert.deepEqual(checks,[post]);
+});
+
+test('old iPhone responses cannot report a Photos save for a replacement account', async () => {
+  const h = harness({ios:true});
+  let release;
+  h.sandbox.window.VisionNative = {isNative:true, vortexJobStatuses:()=>new Promise(resolve=>{release=resolve;})};
+  const job = h.ready();
+  h.evaluate("state.nativePostJob={id:fixtureJob.id,key:currentDownloadKey()}; checkAutoSaves()");
+  assert.doesNotMatch(h.node('notice').textContent, /Saved to Photos|Download accepted/);
+  h.switchAccount('bob');
+  release({[job.id]:'photos'});
+  await tick();
+  assert.equal(h.evaluate('state.nativeStatuses.size'), 0);
+  assert.doesNotMatch(h.node('notice').textContent, /Saved to Photos/);
+});
+
 test('iPhone browser handoff prefills only a post, never a signed playback URL or Vision token', () => {
   const h = harness({ios:true});
   const post = 'https://www.facebook.com/watch/?v=49';

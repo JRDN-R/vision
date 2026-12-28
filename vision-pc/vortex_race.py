@@ -18,10 +18,23 @@ import psutil
 from vortex_adapters import ADAPTERS
 
 PUBLIC_ERROR = 'Vortex could not retrieve this media with the available methods. Please try again.'
+BROWSER_FAILURES = {
+    'instagram_playwright': 'Playwright is missing or damaged. Update Vortex tools.',
+    'instagram_driver': 'The Playwright driver failed to start. Check the Vortex tools installation.',
+    'instagram_profile': 'The isolated browser profile or cache is not writable.',
+    'instagram_executable': 'Install Chrome or Edge for all users on the PC.',
+    'instagram_permission': 'Windows denied access to the browser executable.',
+    'instagram_launch_timeout': 'The browser launch timed out.',
+    'instagram_edge_exit': 'Edge exited with code 1002. Check the system-wide Chrome installation.',
+    'instagram_browser': 'The browser exited or could not launch under the processor account.',
+    'instagram_relay': 'The protected network relay failed its startup check.',
+    'instagram_render': 'The browser could not render the page.',
+}
 PUBLIC_FAILURE_MESSAGES = {
     'verification_required': 'The media website requires verification from this server before downloading. Use an original file or another source.',
     'drm': 'A selected media stream is DRM-protected and could not be downloaded. Use an unprotected original file or another source.',
-    'instagram_browser': 'The server could not start its Instagram browser. Check Microsoft Edge and update the Vortex tools on the PC.',
+    'conversion_failed': 'The server downloaded the media but FFmpeg could not convert it to the requested format.',
+    **{code: 'The server could not start its Instagram browser. ' + detail for code, detail in BROWSER_FAILURES.items()},
     'instagram_no_player': 'Instagram did not offer one complete video on the server. Open the post to check playback or use a fresh MP4 link.',
     'access_denied': 'The media website denied this server access to the download. Use an original file or another source.',
     'authentication': 'The media website requires sign-in for this request. Vortex downloads public media without source-account cookies.',
@@ -45,9 +58,9 @@ CATEGORIES.update(PUBLIC_FAILURE_MESSAGES)
 SUPERVISOR_FAILURES = {'timeout', 'resource_limit', 'memory_limit', 'disk_limit', 'event_limit'}
 
 
-def diagnostic(engine, category, started):
+def diagnostic(engine, category, started, stage='setup'):
     from vortex_worker import emit
-    emit(diagnostic=dict(engine=engine, category=category if category in CATEGORIES else 'unavailable',
+    emit(diagnostic=dict(engine=engine, category=category if category in CATEGORIES else 'unavailable', stage=stage,
                          elapsedMs=round((time.monotonic() - started) * 1000)))
 
 
@@ -67,6 +80,7 @@ class Attempt:
     """A disposable process with isolated files and descendant cancellation."""
     def __init__(self, adapter, request, directory, kind):
         self.adapter, self.directory, self.kind = adapter, directory, kind
+        self.browser_check = request.get('_browserCheck') is True
         self.started = time.monotonic()
         self.inspection_timeout = max(20, min(120, request.get('inspectionTimeout', 120)))
         self.download_timeout = max(1, min(40 * 60, request.get('downloadTimeout', 40 * 60)))
@@ -90,6 +104,11 @@ class Attempt:
             # Playwright creates a temporary browser profile. Keep it inside
             # the bounded job directory even on cancellation or forced exit.
             env.update(TMPDIR=str(directory), TMP=str(directory), TEMP=str(directory))
+            # The startup check is spawned directly by the server. Apply the
+            # same environment filtering as the normal supervisor.
+            for key in list(env):
+                if any(word in key.upper() for word in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY', 'CREDENTIAL', 'PROXY')):
+                    env.pop(key)
         if adapter.name != 'spotdl':
             for key in list(env):
                 if key.startswith('VORTEX_SPOTIFY_'):
@@ -155,7 +174,8 @@ class Attempt:
                 if isinstance(event, dict) and event.get('complete') is True:
                     self.result = event
         self.category = self.category or ('complete' if self.result else 'unavailable')
-        diagnostic(self.adapter.name, self.category, self.started)
+        if not self.browser_check:
+            diagnostic(self.adapter.name, self.category, self.started, self.kind)
         return True
 
     def cancel(self):
@@ -206,11 +226,15 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
             if not adapter.configured(request):
                 if adapter.name == 'instagram-web':
                     browser_missing = True
+                    diagnostic(adapter.name, 'instagram_playwright', time.monotonic())
+                    continue
                 diagnostic(adapter.name, 'not_configured' if getattr(adapter, 'service', False) else 'missing_dependency', time.monotonic())
                 continue
             selected.append(adapter)
         except Exception:
             diagnostic(adapter.name, 'unavailable', time.monotonic())
+    if not selected and browser_missing:
+        raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_playwright'], category='instagram_playwright')
     if not selected or len(selected) > MAX_ENGINES:
         raise WorkerError(PUBLIC_ERROR)
     race_dir = directory / 'race'
@@ -350,7 +374,7 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                 a.category in {'drm', 'verification_required', 'rate_limited', 'duration_limit', 'file_size_limit',
                                'resource_limit', 'disk_limit', 'memory_limit', 'event_limit'} for a in attempts):
             if browser_missing:
-                raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_browser'], category='instagram_browser')
+                raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_playwright'], category='instagram_playwright')
             budget()
             emit(phase='Checking Instagram on the web…', progress=None)
             inspection_timeout = 60
@@ -365,8 +389,9 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
                     time.sleep(.05)
                 if attempt.result:
                     return promote(attempt)
-                if attempt.category in ('missing_dependency', 'instagram_browser'):
-                    raise WorkerError(PUBLIC_FAILURE_MESSAGES['instagram_browser'], category='instagram_browser')
+                if attempt.category in BROWSER_FAILURES or attempt.category == 'missing_dependency':
+                    code = 'instagram_playwright' if attempt.category == 'missing_dependency' else attempt.category
+                    raise WorkerError(PUBLIC_FAILURE_MESSAGES[code], category=code)
         failed_downloads = [a for a in attempts if a.kind == 'download']
         failures = failed_downloads or attempts
         for category, message in (
@@ -393,6 +418,6 @@ def race(request, *, adapters=None, attempt_factory=Attempt):
     finally:
         for attempt in attempts:
             if not attempt.finished:
-                diagnostic(attempt.adapter.name, 'cancelled', attempt.started)
+                diagnostic(attempt.adapter.name, 'cancelled', attempt.started, attempt.kind)
             attempt.cancel()
         shutil.rmtree(race_dir, ignore_errors=True)

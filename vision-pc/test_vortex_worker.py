@@ -425,6 +425,29 @@ class VortexConversionTests(unittest.TestCase):
                     self.assertEqual((media['width'], media['height']), (96, 64))
                 self.assertGreater(path.stat().st_size, 0)
 
+    def test_short_vp9_reel_converts_with_production_two_gib_allowance(self):
+        source = self.root / 'reel.mp4'
+        subprocess.run([self.ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=540x960:rate=12',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '10',
+                        '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-threads', '2',
+                        '-c:a', 'aac', str(source)], check=True, capture_output=True, timeout=60)
+        request = dict(directory=str(self.root), ffmpeg=self.ffmpeg, kind='download',
+                       downloadMode='video', videoFormat='mp4', quality='balanced',
+                       maxBytes=2 * 1024**3, expectedDuration=10)
+        media = dict(mediaType='video', duration=10)
+        with patch.object(worker.subprocess, 'Popen', wraps=subprocess.Popen) as popen:
+            output = worker.export_media(source, media, request)
+        command = next(call.args[0] for call in popen.call_args_list if '-progress' in call.args[0])
+        rate = int(command[command.index('-maxrate') + 1])
+        buffer_size = int(command[command.index('-bufsize') + 1])
+        self.assertEqual(buffer_size, 2 * rate)
+        self.assertLessEqual(buffer_size, 2**31 - 1)
+        worker.verify_result(dict(complete=True, media=media, filename=output.name), request)
+        self.assertEqual((media['width'], media['height']), (540, 960))
+        self.assertEqual((media['vcodec'], media['acodec']), ('h264', 'aac'))
+        self.assertAlmostEqual(media['duration'], 10, delta=.1)
+        self.assertLessEqual(output.stat().st_size, request['maxBytes'])
+
     def test_avc_uses_stream_copy_and_vp9_uses_faster_parallel_encode(self):
         # Exercise the actual FFmpeg commands and codec checks, not only a
         # fabricated CLI string. Keep decoding/encoding entirely local.
@@ -473,6 +496,14 @@ class VortexConversionTests(unittest.TestCase):
             worker.export_media(self.source, {'mediaType':'video'}, request)
         with self.assertRaises(worker.WorkerError):
             worker.export_media(self.root.parent / 'outside.webm', {}, self.request())
+
+    def test_failed_ffmpeg_conversion_has_a_distinct_safe_category(self):
+        broken = self.root / 'broken.mp4'
+        broken.write_bytes(b'invalid media')
+        with self.assertRaises(worker.WorkerError) as raised:
+            worker.export_media(broken, {'mediaType': 'video', 'duration': 10}, self.request())
+        self.assertEqual(worker.error_category(raised.exception), 'conversion_failed')
+        self.assertNotIn(str(broken), str(raised.exception))
 
     def test_gallery_videos_are_converted_inside_the_zip_too(self):
         content = self.source.read_bytes()

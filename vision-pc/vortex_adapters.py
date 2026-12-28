@@ -66,16 +66,16 @@ class Adapter:
             if self.name == 'instagram-direct':
                 return run_instagram_direct(request)
             if self.name == 'instagram-web':
-                from vortex_browser import public_instagram
+                from vortex_browser import BrowserFailure, public_instagram
                 from vortex_meta import meta_post
                 post = meta_post(request['input'])[1]
                 try:
                     url, duration = public_instagram(playwright, post)
+                except BrowserFailure as exc:
+                    raise worker.SourceError('The Instagram browser could not start.', category=str(exc)) from None
                 except Exception as exc:
                     if type(exc) is RuntimeError and str(exc) == 'login':
                         raise worker.SourceError('Instagram requires sign-in.', category='authentication') from None
-                    if type(exc) is RuntimeError and str(exc) == 'browser_init':
-                        raise worker.SourceError('The Instagram browser could not start.', category='instagram_browser') from None
                     if type(exc) is RuntimeError and str(exc) == 'no_player':
                         raise worker.SourceError('No complete video found.', category='instagram_no_player') from None
                     raise worker.SourceError('Instagram did not return a playable video.') from None

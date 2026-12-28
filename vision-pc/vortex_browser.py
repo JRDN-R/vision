@@ -382,36 +382,101 @@ def _instagram_upstream(authority):
     return connect_public(authority)
 
 
-def public_instagram(playwright, post):
+class BrowserFailure(RuntimeError):
+    """A fixed diagnostic code. Never forward Playwright's command lines or URLs."""
+
+
+def _launch_public(playwright, port):
+    # Edge can exit at startup in Windows session 0 even when the driver is
+    # healthy. Use machine-installed Chrome first and retain Edge compatibility.
+    # Try a second engine only on launch failure, before opening any page.
+    channels = ('chrome', 'msedge') if os.name == 'nt' else ('chrome',) if sys.platform == 'darwin' else (None,)
+    failures = []
+    for channel in channels:
+        try:
+            engine = playwright.chromium.launch(
+                channel=channel, headless=True, chromium_sandbox=True, timeout=8000,
+                proxy={'server': f'http://127.0.0.1:{port}', 'bypass': '<-loopback>'},
+                args=['--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+                      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+            return engine, channel or 'chromium'
+        except Exception as exc:
+            message = str(exc).lower()
+            if isinstance(exc, FileNotFoundError) or any(s in message for s in
+                    ('executable doesn', 'distribution', 'executable does not exist', 'not installed')):
+                failures.append('instagram_executable')
+            elif isinstance(exc, TimeoutError) or 'timeout' in message or 'timed out' in message:
+                failures.append('instagram_launch_timeout')
+            elif isinstance(exc, PermissionError) or 'access is denied' in message:
+                failures.append('instagram_permission')
+            elif channel == 'msedge' and 'exitcode=1002' in message:
+                failures.append('instagram_edge_exit')
+            else:
+                failures.append('instagram_browser')
+    raise BrowserFailure(next((f for f in failures if f != 'instagram_executable'), failures[0]))
+
+
+def _public_page(engine, layout):
+    try:
+        context = engine.new_context(**layout, locale='en-US', accept_downloads=False, service_workers='block')
+        page = context.new_page()
+        _guard(context, page, 'instagram')
+        return page
+    except Exception:
+        # The outer engine lifetime owns any partially opened context.
+        raise BrowserFailure('instagram_render') from None
+
+
+def _check_public_page(page, post, handshake):
+    from playwright.sync_api import Error
+    try:
+        page.set_content('<h1>Vortex</h1>', timeout=3000)
+        if page.locator('h1').inner_text(timeout=3000) != 'Vortex':
+            raise BrowserFailure('instagram_render')
+    except Error:
+        raise BrowserFailure('instagram_render') from None
+    try:
+        page.goto(post, timeout=3000)
+    except Error:
+        if handshake.is_set():
+            return
+    raise BrowserFailure('instagram_relay')
+
+
+def public_instagram(playwright, post, *, check_only=False):
     """Anonymous mobile playback with one desktop check if no player appeared."""
     from vortex_egress import Handler, Server
     if meta_post(post) != ('instagram', post):
         raise RuntimeError('unavailable')
 
-    class InstagramHandler(Handler):
-        connect_upstream = staticmethod(_instagram_upstream)
+    handshake = threading.Event()
 
-    channel = 'msedge' if os.name == 'nt' else 'chrome' if sys.platform == 'darwin' else None
-    with Server(('127.0.0.1', 0), InstagramHandler) as relay:
+    class InstagramHandler(Handler):
+        def connect_upstream(self, authority):
+            if check_only:
+                # Offline startup probe. A real CONNECT must reach our relay,
+                # which denies every destination without even resolving it.
+                if authority == 'www.instagram.com:443':
+                    handshake.set()
+                raise ValueError('offline')
+            return _instagram_upstream(authority)
+
+    try:
+        relay = Server(('127.0.0.1', 0), InstagramHandler)
+    except OSError:
+        raise BrowserFailure('instagram_relay') from None
+    with relay:
         thread = threading.Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
-            try:
-                engine = playwright.chromium.launch(
-                    channel=channel, headless=True, chromium_sandbox=True, timeout=8000,
-                    proxy={'server': f'http://127.0.0.1:{relay.server_address[1]}', 'bypass': '<-loopback>'},
-                    # Block Chromium DNS but permit the actual loopback relay
-                    # address. All web targets still go through CONNECT.
-                    args=['--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-                          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
-            except Exception:
-                raise RuntimeError('browser_init') from None
+            engine, channel = _launch_public(playwright, relay.server_address[1])
             try:
                 for layout in (playwright.devices['iPhone 13'], {'viewport': {'width': 1280, 'height': 900}}):
-                    context = engine.new_context(**layout, locale='en-US', accept_downloads=False, service_workers='block')
+                    page = _public_page(engine, layout)
                     try:
-                        page = context.new_page()
-                        _guard(context, page, 'instagram')
+                        if check_only:
+                            _check_public_page(page, post, handshake)
+                            return channel
                         return _play(page, 'instagram', post, with_duration=True)
                     except RuntimeError as exc:
                         # Explicit login, consent, restrictions and identity
@@ -419,7 +484,7 @@ def public_instagram(playwright, post):
                         if str(exc) != 'no_player':
                             raise
                     finally:
-                        context.close()
+                        page.context.close()
                 raise RuntimeError('no_player')
             finally:
                 engine.close()

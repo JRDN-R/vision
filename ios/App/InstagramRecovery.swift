@@ -13,14 +13,13 @@ struct InstagramRecovery {
         self.record = record
         self.reply = reply
         if let record {
+            model.recoveryIsCurrent = {
+                guard let current = try? DownloadStore.shared.record(id: record.id) else { return false }
+                return current.canFinishRecovery(for: record, uid: NativeSession.currentUID)
+            }
             model.onPhotoSaved = { asset in
                 _ = try? DownloadStore.shared.update(id: record.id) { item in
-                    guard item.uid == NativeSession.currentUID, item.jobID == record.jobID,
-                          item.status == .failed, item.retryAttempt == record.retryAttempt else { return }
-                    item.status = .saved
-                    item.phase = "Saved to Photos on this iPhone"
-                    item.savedAssetIdentifier = asset
-                    item.lastError = nil
+                    item.finishRecovery(for: record, uid: NativeSession.currentUID, asset: asset)
                 }
                 Task { await DownloadManager.shared.refresh() }
             }
@@ -30,7 +29,9 @@ struct InstagramRecovery {
     static func candidate(_ item: DownloadRecord, uid: String?) -> MetaPost? {
         guard item.uid == uid, item.mode == .video, item.status == .failed,
               item.jobID != nil, item.localFilename == nil, item.savedAssetIdentifier == nil,
-              let reason = item.lastError?.lowercased(),
+              // This specific PC diagnostic refers to the relay, not the video.
+              let reason = item.lastError?.lowercased().replacingOccurrences(
+                  of: "the protected network relay failed its startup check.", with: ""),
               !["drm", "protected", "rate limit", "limiting requests", "vision account", "firebase", "verification", "captcha", "too many requests", "session could not be verified"].contains(where: reason.contains),
               ["sign in", "sign-in", "signed-in", "signed in", "login", "log in", "log-in",
                "authentication required", "did not return public media", "could not retrieve this media",

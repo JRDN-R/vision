@@ -258,12 +258,14 @@ struct VisionRootView: View {
     }
 
     private func downloadRow(_ record: DownloadRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let recovering = downloads.instagramRetries.contains { $0.requestID == record.requestID }
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 Image(systemName: record.mode == .audio ? "waveform" : "film").foregroundStyle(green).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(record.title).font(.headline).lineLimit(2)
-                    Text(record.phase).font(.subheadline).foregroundStyle(.secondary)
+                    Text(recovering ? "Checking Instagram on this iPhone…" : record.phase)
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if record.status == .saved { Image(systemName: "checkmark.circle.fill").foregroundStyle(green) }
@@ -273,23 +275,32 @@ struct VisionRootView: View {
                 else { ProgressView().tint(green) }
             }
             if let error = record.notificationError { Text(error).font(.footnote).foregroundStyle(.orange) }
-            if let error = record.lastError { Text(error).font(.footnote).foregroundStyle(.orange) }
-            if record.status == .failed, let post = MetaPost(record.sourceURL, uid: record.uid) {
+            if !recovering, let error = record.lastError { Text(error).font(.footnote).foregroundStyle(.orange) }
+            if !recovering, record.status == .failed, let post = MetaPost(record.sourceURL, uid: record.uid) {
                 Button { web.privatePost = post } label: {
                     Label("Open \(post.provider) privately", systemImage: "lock.shield")
                 }.buttonStyle(.bordered)
             }
             HStack {
                 if record.canExport {
-                    Button("Save to Files…") { offer(record) }.buttonStyle(.bordered)
-                    if ["mp4", "mov"].contains(URL(fileURLWithPath: record.localFilename ?? "").pathExtension.lowercased()), record.savedAssetIdentifier == nil {
-                        Button("Save to Photos") { Task { await downloads.requestPhotoAccess(); await downloads.saveToPhotos(record) } }.buttonStyle(.bordered)
+                    if record.isLocalVideo, record.savedAssetIdentifier == nil {
+                        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+                        case .denied:
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                Link("Allow Photos in Settings", destination: url).buttonStyle(.borderedProminent)
+                            }
+                        case .restricted:
+                            Text("Photos access is restricted on this device.").foregroundStyle(.secondary)
+                        default:
+                            Button("Save to Photos") { Task { await downloads.requestPhotoAccess(); await downloads.saveToPhotos(record) } }.buttonStyle(.borderedProminent)
+                        }
                     }
+                    Button("Save to Files…") { offer(record) }.buttonStyle(.bordered)
                 }
-                if record.canRetry { Button("Retry") { Task { await downloads.retry(record) } }.buttonStyle(.bordered) }
+                if !recovering && record.canRetry { Button("Retry") { Task { await downloads.retry(record) } }.buttonStyle(.bordered) }
                 if record.status.isActive { Button("Cancel", role: .destructive) { Task { await downloads.cancel(record) } }.buttonStyle(.borderless) }
                 Spacer(minLength: 0)
-                if record.status.isTerminal { Button { Task { await downloads.remove(record) } } label: { Image(systemName: "trash") }.accessibilityLabel("Remove local copy") }
+                if !recovering && record.status.isTerminal { Button { Task { await downloads.remove(record) } } label: { Image(systemName: "trash") }.accessibilityLabel("Remove local copy") }
             }.font(.caption)
         }.padding(16).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 18))
     }

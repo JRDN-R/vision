@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 
 enum DownloadSelection: String, CaseIterable, Identifiable {
     case automatic, video, audio
@@ -81,6 +82,43 @@ struct DownloadRecord: Codable, Identifiable, Equatable {
     var needsFailureNotification: Bool { status == .failed && failureNotificationPending == true && failureNotificationAt == nil }
     var canStartLiveActivity: Bool { status.isActive && jobID != nil && liveActivityJobID != jobID }
 
+    var isLocalVideo: Bool {
+        mode == .video && ["mp4", "mov"].contains(((localFilename ?? "") as NSString).pathExtension.lowercased())
+    }
+
+    func workspaceStatus(recovering: Bool, photoAccess: PHAuthorizationStatus? = nil) -> String {
+        switch status {
+        case .saved: return savedAssetIdentifier != nil ? "photos" : "files"
+        case .failed: return recovering ? "recovering" : "failed"
+        case .cancelled: return "cancelled"
+        case .ready:
+            if isLocalVideo {
+                switch photoAccess ?? PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+                case .denied: return "photosDenied"
+                case .restricted: return "photosRestricted"
+                default: break
+                }
+            }
+            return "ready"
+        default: return "active"
+        }
+    }
+
+    func canFinishRecovery(for original: DownloadRecord, uid currentUID: String?) -> Bool {
+        uid == currentUID && uid == original.uid && requestID == original.requestID &&
+            jobID != nil && jobID == original.jobID && status == .failed &&
+            savedAssetIdentifier == nil && localFilename == nil
+    }
+
+    /// Called only after PhotoKit or the explicitly selected Files export succeeds.
+    mutating func finishRecovery(for original: DownloadRecord, uid: String?, asset: String?) {
+        guard canFinishRecovery(for: original, uid: uid) else { return }
+        status = .saved
+        phase = asset != nil ? "Saved to Photos on this iPhone" : "Saved to Files"
+        savedAssetIdentifier = asset
+        lastError = nil
+    }
+
     func isMissingTransferOverdue(now: Date = Date()) -> Bool {
         status.isActive && sessionIdentifier != nil && pendingArchiveFilename == nil
             && now.timeIntervalSince(transferStartedAt ?? createdAt) > 60
@@ -143,7 +181,7 @@ struct VortexAPIError: LocalizedError {
 }
 
 enum VortexClientError: LocalizedError {
-    case signedOut, invalidURL, invalidResponse, unavailableStorage, invalidArchive(String)
+    case signedOut, invalidURL, invalidResponse, unavailableStorage, invalidArchive(String), serverFailure(String)
     var errorDescription: String? {
         switch self {
         case .signedOut: return "Open Vision and sign in before sharing a link to Vortex."
@@ -151,6 +189,7 @@ enum VortexClientError: LocalizedError {
         case .invalidResponse: return "FUPCJ Server returned an unexpected response. Update the server and try again."
         case .unavailableStorage: return "The shared iOS storage is unavailable. Check the App Groups signing setting in Xcode."
         case .invalidArchive(let detail): return "The download could not be verified: " + detail
+        case .serverFailure(let reason): return reason
         }
     }
 }

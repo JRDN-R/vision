@@ -3,6 +3,23 @@ import Foundation
 /// Both URLSession delegates use the same failure policy. A server failure can
 /// arrive before or after the transport callback caused by cancelling its task.
 enum TransferFailure {
+    /// Read a bounded error response before URLSession releases its temporary
+    /// file. An HTTP failure must never be persisted as a VTX1 archive.
+    static func httpError(_ status: Int, at location: URL) -> VortexAPIError {
+        if status == 410, let file = try? FileHandle(forReadingFrom: location) {
+            defer { try? file.close() }
+            if let data = try? file.read(upToCount: 8193), data.count <= 8192,
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let reason = json["error"] as? String ?? (json["error"] as? [String: Any])?["message"] as? String,
+               !reason.isEmpty, reason.count <= 1000 {
+                return VortexAPIError(message: reason, statusCode: status)
+            }
+        }
+        let message = status == 503 ? "The server's transfer slots are busy. Open Vision and retry shortly."
+            : "The transfer returned HTTP \(status). Open Vision to retry."
+        return VortexAPIError(message: message, statusCode: status)
+    }
+
     static func apply(_ error: Error, sessionIdentifier: String, job: VortexJob? = nil,
                       to record: inout DownloadRecord) {
         // A late callback must never affect a retry's replacement session.

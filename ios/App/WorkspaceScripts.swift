@@ -16,7 +16,8 @@ enum WorkspaceScripts {
         openVortexPost: url => post({type:'vortexPost',url}),
         checkInstagramPost: url => post({type:'checkInstagramPost',url}),
         cancelInstagramCheck: () => post({type:'cancelInstagramCheck'}),
-        adoptVortexJob: jobID => post({type:'vortexJob',jobID})
+        adoptVortexJob: jobID => post({type:'vortexJob',jobID}),
+        vortexJobStatuses: jobIDs => post({type:'vortexJobStatuses',jobIDs})
       }), configurable:false, writable:false});
     })();
     """#
