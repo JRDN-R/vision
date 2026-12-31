@@ -1,7 +1,7 @@
 {
-  "version": "1.1.0.9",
-  "sha256": "2d5875bebf2c2068704e6888e0265ff11125e0e46cab3beb0518c4962493abcc",
-  "size": 20891934,
+  "version": "1.1.1.0",
+  "sha256": "4dcee5f5c9e851bc7b1f1fcd2a38f7efeb0d6cf6e172449c3f2eb9e1d0791cb1",
+  "size": 20909840,
   "server": "https://desktop-vjt2br2.tail385c9d.ts.net",
   "policy": "default-src 'none'; img-src 'self' data: blob: https://www.gstatic.com; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://apis.google.com https://www.gstatic.com https://visionboard-api.firebaseapp.com; worker-src blob:; media-src blob: data:; connect-src 'self' blob: https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://visionboard-api.firebaseapp.com https://www.googleapis.com/identitytoolkit/ https://www.gstatic.com; frame-src blob: https://visionboard-api.firebaseapp.com https://accounts.google.com https://apis.google.com; font-src data:; manifest-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
 }
