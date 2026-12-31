@@ -110,6 +110,44 @@ class LiveFundingTests(unittest.TestCase):
         self.assertIn('Input token count is unavailable', ' '.join(live['issues']))
         self.assertEqual(self.client.get('/api/venture/funding',headers=self.b).json['status'],'no-key')
 
+    def test_dedicated_workspace_estimated_before_and_after_empty_failure(self):
+        self.funding()
+        rid = self.submit().json['runId']
+        row = self.service.row(rid)
+        state = json.loads(row['checkpoint_json'])
+        state['workspaceAt'] = row['updated_at'] - 5
+        with self.venture.db() as db:
+            # The queue and attachment preparation took longer than a session.
+            db.execute('UPDATE project_runs SET created_at=?,checkpoint_json=?,container_id=? WHERE id=?',
+                       (row['updated_at']-3600,json.dumps(state),'cntr_dedicated',rid))
+        expected = 1 - 30000/25000000
+        live = self.status()
+        self.assertEqual(live['fraction'],expected)
+        self.assertIn('Container duration is estimated',' '.join(live['issues']))
+        failed = dict(id='resp_failed',status='failed',output=[],error=dict(code='server_error'))
+        self.service.update(rid,status='error',key_cipher=None,response_id=failed['id'],response_json=json.dumps(failed))
+        self.assertEqual(self.status()['fraction'],expected)
+        self.assertEqual(self.status()['activeRuns'],0)
+        with self.venture.db() as db:
+            details = db.execute('SELECT details FROM venture_ledger WHERE run_id=?',(rid,)).fetchone()[0]
+        self.assertEqual(json.loads(details)['containers'],['cntr_dedicated'])
+
+    def test_dedicated_workspace_and_tool_item_share_one_session_estimate(self):
+        self.funding()
+        rid = self.submit().json['runId']
+        row = self.service.row(rid)
+        state = json.loads(row['checkpoint_json'])
+        state['workspaceAt'] = row['updated_at']
+        with self.venture.db() as db:
+            db.execute('UPDATE project_runs SET checkpoint_json=?,container_id=? WHERE id=?',
+                       (json.dumps(state),'cntr_same',rid))
+        response = dict(id='resp_same',status='failed',output=[
+            dict(type='code_interpreter_call',container_id='cntr_same')])
+        self.service.update(rid,status='saving',response_id=response['id'],response_json=json.dumps(response))
+        self.assertEqual(self.status()['fraction'],1 - 30000/25000000)
+        self.service.update(rid,status='error',key_cipher=None)
+        self.assertEqual(self.status()['fraction'],1 - 30000/25000000)
+
     def test_worker_counts_once_then_submits_once(self):
         self.funding();rid=self.submit().json['runId']
         response=dict(id='resp_worker',status='completed',model='gpt-6-astra',service_tier='default',

@@ -1,8 +1,8 @@
 {
-  "title": "Large projects in Venture",
+  "title": "Keep your progress in Venture",
   "items": [
-    "Attach up to 20 GB per message with an updated PC. Send a project ZIP and its PDF together.",
-    "The PC indexes large ZIPs in parts. With Code & files, Astra 6.3 can request selected files or byte ranges from your saved originals.",
-    "Keep this page open until the PC accepts the message. If the transfer pauses, tap Resume upload."
+    "Follow a long request with elapsed time and updates from the PC.",
+    "The updated PC saves available work during a run and checks for downloadable files if it fails.",
+    "Continue an interrupted task using saved work and original attachments. Starting another request may incur API charges."
   ]
 }

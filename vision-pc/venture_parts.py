@@ -44,32 +44,45 @@ def input_handle(file):
     return hashlib.sha256(('venture-input\0' + str(file['path'])).encode()).hexdigest()[:16]
 
 
-def _retained(path, uploads, size):
-    if (not path.is_absolute() or path.parent.parent != uploads or '..' in path.parts
+def retained_file(path, folder, size):
+    if (not path.is_absolute() or path.parent.parent != folder or '..' in path.parts
             or ':' in path.name or ':' in path.parent.name):
         return False
     for part in (path, *path.parents):
         reject_link(part)
     info = path.stat()
     return (stat.S_ISREG(info.st_mode) and info.st_size == size
-            and path.resolve(strict=True).parent.parent == uploads.resolve(strict=True))
+            and path.resolve(strict=True).parent.parent == folder.resolve(strict=True))
 
 
 def large_inputs(sessions, row):
     """Handles select only server-recorded originals in this branch, never supplied paths."""
     cid = row['project_id']
     result = {}
-    uploads = None
-    for turn in sessions.lineage(row):
+    root = None
+    chain = sessions.lineage(row)
+    for turn in chain:
         if turn['project_id'] != cid:
             continue
-        for file in json.loads(turn['inputs_json']):
+        files = [(file,'uploads') for file in json.loads(turn['inputs_json'])]
+        if turn['id'] != row['id']:
+            # Large drafts receive the same bounded range access as originals.
+            # Do not include the workspace currently being written or unrelated branches.
+            with sessions.db() as db:
+                files.extend((dict(record),'generated') for record in db.execute(
+                    '''SELECT path,name,mime,size FROM run_artifacts WHERE run_id=?
+                       AND path IS NOT NULL AND backup_sha256 IS NOT NULL AND size>?''',
+                    (turn['id'],INLINE_BYTES)))
+        for file,folder in files:
             if type(file.get('size')) is not int or file['size'] <= INLINE_BYTES:
                 continue
-            if uploads is None:
-                uploads = sessions.venture.root(cid) / 'uploads'
+            if root is None:
+                root = sessions.venture.root(cid)
             try:
-                if _retained(Path(file['path']), uploads, file['size']):
+                path = Path(file['path'])
+                if folder=='generated' and path.parent.name != turn['id']:
+                    continue  # Shared cache entries belong to the originating turn.
+                if retained_file(path, root/folder, file['size']):
                     result[input_handle(file)] = file
             except (OSError, ValueError):
                 continue

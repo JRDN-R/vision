@@ -1,4 +1,5 @@
-"""Account approval alerts with real auth/SQLite and mocked Apple transport."""
+"""Account and Venture alerts with real auth/SQLite and mocked Apple transport."""
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -27,6 +28,99 @@ class IOSNotificationsTests(unittest.TestCase):
         policy = server.app.config['GEMINI_ACCESS']
         policy.request_access(uid)
         policy.decide(public_id(uid), decision, 'firebase:owner')
+
+    def run_fixture(self, suffix='one'):
+        cid, rid = 'venture_notifications_' + suffix, 'run_' + suffix
+        self.assertEqual(self.client.post('/api/venture/conversations', json={'id':cid},
+                                          headers=self.alice).status_code, 201)
+        with server.connect_db() as db:
+            db.execute('''INSERT INTO project_runs(id,project_id,client_id,status,phase,message,model,
+                       max_tokens,inputs_json,created_at,updated_at)
+                       VALUES(?,?,?,'in_progress','Working','private prompt','gpt-6.3-astra',512,'[]',?,?)''',
+                       (rid, cid, 'request_' + suffix, time.time(), time.time()))
+        return f'/api/venture/conversations/{cid}/runs/{rid}/alerts'
+
+    def finish(self, status='completed', suffix='one', age=0):
+        with server.connect_db() as db:
+            db.execute("UPDATE project_runs SET status=?,error='private error',text='private text',updated_at=? WHERE id=?",
+                       (status, time.time()-age, 'run_' + suffix))
+
+    def test_venture_opt_in_is_owner_scoped_and_reports_availability(self):
+        path = self.run_fixture()
+        self.assertEqual(self.client.get(path, headers=self.bob).status_code, 404)
+        self.assertEqual(self.client.put(path, headers=self.bob, json={'enabled':True}).status_code, 404)
+        self.assertEqual(self.client.put(path, headers=self.alice, json={'enabled':1}).status_code, 400)
+        self.assertEqual(self.client.put(path, headers=self.alice, json={'enabled':True}).json['reason'], 'unregistered')
+        self.register()
+        self.assertEqual(self.client.get(path, headers=self.alice).json,
+                         {'available':True,'enabled':False,'devices':1,'reason':None})
+        self.assertTrue(self.client.put(path, headers=self.alice, json={'enabled':True}).json['enabled'])
+        self.assertTrue(self.client.get(path, headers=self.alice).json['enabled'])
+        self.assertFalse(self.client.put(path, headers=self.alice, json={'enabled':False}).json['enabled'])
+        self.finish()
+        self.assertEqual(self.client.put(path, headers=self.alice, json={'enabled':True}).json['reason'], 'finished')
+        self.assertEqual(server.ios_notifications.process_once(), 0)
+        path = self.run_fixture('offline')
+        self.push.initialize({}, self.root / 'config.json')
+        self.assertEqual(self.client.put(path, headers=self.alice, json={'enabled':True}).json['reason'], 'unavailable')
+        self.client_mock.post.assert_not_called()
+
+    def test_venture_terminal_alerts_generic_once_after_restart(self):
+        self.register()
+        for status, word in [('completed','complete'),('incomplete','early'),('cancelled','stopped'),('error','failed')]:
+            path = self.run_fixture(status)
+            for _ in range(2):
+                self.assertTrue(self.client.put(path, headers=self.alice, json={'enabled':True}).json['enabled'])
+            self.assertEqual(server.ios_notifications.process_once(), 0)
+            self.finish(status, status)
+            server.ios_notifications.initialize()
+            self.assertEqual(server.ios_notifications.process_once(), 1)
+            payload = self.client_mock.post.call_args.kwargs['json']
+            self.assertEqual((payload['uid'], payload['kind']), ('alice', 'venture'))
+            self.assertIn(word, payload['aps']['alert']['body'])
+            self.assertNotIn('private', json.dumps(payload))
+            self.assertNotIn('run_', json.dumps(payload))
+            self.assertEqual(server.ios_notifications.process_once(), 0)
+        self.assertEqual(self.client_mock.post.call_count, 4)
+
+    def test_venture_alert_only_to_matching_installations_and_retry_rejection(self):
+        path = self.run_fixture()
+        self.register()
+        self.client.put(path, headers=self.alice, json={'enabled':True})
+        self.register(token='cd' * 32)
+        self.register(token='ef' * 32, installation='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+        self.finish('error')
+        self.client_mock.post.return_value.status_code = 503
+        self.assertEqual(server.ios_notifications.process_once(), 0)
+        self.assertEqual(server.ios_notifications.process_once(), 0)
+        self.assertEqual(self.client_mock.post.call_count, 1)
+        self.assertTrue(self.client_mock.post.call_args.args[0].endswith('cd' * 32))
+        with server.connect_db() as db:
+            db.execute('UPDATE project_runs SET venture_alerts_due=0')
+        self.client_mock.post.return_value.status_code = 200
+        self.assertEqual(server.ios_notifications.process_once(), 1)
+        self.assertEqual(server.ios_notifications.process_once(), 0)
+        self.assertEqual(self.client_mock.post.call_count, 2)
+
+    def test_venture_alert_no_send_if_ambiguous_deleted_expired_or_revoked(self):
+        self.register()
+        for case in ('deleted','expired','blocked','logout','ambiguous'):
+            path = self.run_fixture(case)
+            self.assertTrue(self.client.put(path, headers=self.alice, json={'enabled':True}).json['enabled'])
+            self.finish('error', case, age=1900 if case=='expired' else 0)
+            if case=='deleted':
+                with server.connect_db() as db:
+                    db.execute('UPDATE venture_conversations SET deleted_at=? WHERE id=?',
+                               (time.time(), 'venture_notifications_' + case))
+            if case=='logout':
+                self.register(self.bob)
+            if case=='ambiguous':
+                self.client_mock.post.side_effect = TimeoutError('private token')
+            with patch.object(self.push.accounts, 'blocked', return_value=case=='blocked'):
+                self.assertEqual(server.ios_notifications.process_once(), 0)
+            self.register()
+            self.assertEqual(server.ios_notifications.process_once(), 0)
+            self.assertEqual(self.client_mock.post.call_count, int(case=='ambiguous'))
 
     def test_disabled_free_build_keeps_approval_polling(self):
         self.push.initialize({}, self.root / 'config.json')

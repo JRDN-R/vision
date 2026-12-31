@@ -165,6 +165,17 @@ def estimate_responses(responses: list[dict], requested_model: str, catalog: dic
                                 micro=item['micro']) for response, item in zip(responses, priced)])
 
 
+def _container_starts(row, container_ids):
+    """One estimate per container, even if the response omitted its tool calls."""
+    starts = {cid: row['created_at'] for cid in container_ids}
+    opened = json.loads(row.get('checkpoint_json') or '{}').get('workspaceAt')
+    cid = row.get('container_id')
+    if (type(opened) in (int, float) and row['created_at'] <= opened <= row['updated_at']
+            and isinstance(cid, str) and re.fullmatch(r'[\w-]{1,200}', cid)):
+        starts[cid] = opened
+    return starts
+
+
 class Funding:
     def __init__(self, sessions):
         self.sessions, self.db = sessions, sessions.db
@@ -288,10 +299,11 @@ class Funding:
             issues.extend(priced['problems'])
             input_tokens += priced['usage'].get('input_tokens', 0)
             output_tokens += priced['usage'].get('output_tokens', 0)
-            if responses:
+            starts = _container_starts(row, priced['containers'])
+            if responses or starts:
                 models.update(item.get('model') or row['model'] for item in responses.values())
                 observed = max(observed, row['updated_at'], live.get('observedAt', 0))
-            for cid in priced['containers']:
+            for cid, opened in starts.items():
                 key = (row['venture_key_id'], cid)
                 if key not in coverage:
                     prior = db.execute('SELECT covered_until FROM venture_container_costs WHERE uid=? AND key_id=? AND container_id=?',
@@ -301,7 +313,7 @@ class Funding:
                 if start is None or row['updated_at'] > start:
                     import math
                     seconds = int(catalog['tools']['containerSessionSeconds'])
-                    start = max(start or row['created_at'], row['created_at'])
+                    start = max(start or opened, opened)
                     blocks = max(1, math.ceil((row['updated_at']-start)/seconds))
                     micro += int(Decimal(catalog['tools']['container1gSession'])*MICRO)*blocks
                     coverage[key] = start+blocks*seconds
@@ -335,9 +347,12 @@ class Funding:
         if response:
             responses[response.get('id') or row.get('response_id') or '__final__'] = response
         result = estimate_responses(list(responses.values()), row['model'], catalog) if responses else estimate(response, row['model'], catalog)
-        # Cancelled before any provider submission is known to be free.
+        # A pre-submission cancellation uses no model tokens. A dedicated
+        # workspace may already have opened and still needs an estimate.
         if row['status'] == 'cancelled' and not row['response_id'] and not row.get('response_json') and not hops:
             result.update(micro=0, problems=[], containers=[])
+        starts = _container_starts(row, result['containers'])
+        result['containers'] = sorted(starts)
         rid = row.get('response_id') or None
         now = time.time()
         observed = row.get('updated_at') or now
@@ -348,18 +363,18 @@ class Funding:
             if old:
                 return
             seconds = int(catalog['tools']['containerSessionSeconds'])
-            for cid in result['containers']:
+            for cid, opened in starts.items():
                 covered = db.execute('SELECT covered_until FROM venture_container_costs WHERE uid=? AND key_id=? AND container_id=?',
                                      (uid,kid,cid)).fetchone()
-                start = covered[0] if covered else row['created_at']
+                start = max(covered[0], opened) if covered else opened
                 if not covered or observed > start:
                     # Activity time is an estimate: the provider does not supply
                     # exact billable container minutes in every response.
                     import math
-                    blocks = max(1, math.ceil((observed-max(start,row['created_at']))/seconds))
+                    blocks = max(1, math.ceil((observed-start)/seconds))
                     result['micro'] += int(Decimal(catalog['tools']['container1gSession'])*MICRO)*blocks
                     db.execute('INSERT INTO venture_container_costs VALUES(?,?,?,?) ON CONFLICT(uid,key_id,container_id) '
-                               'DO UPDATE SET covered_until=excluded.covered_until', (uid,kid,cid,max(start,row['created_at'])+blocks*seconds))
+                               'DO UPDATE SET covered_until=excluded.covered_until', (uid,kid,cid,start+blocks*seconds))
                 result['problems'].append('Container duration is estimated, not an official billing measurement.')
             result['problems'] = list(dict.fromkeys(result['problems']))
             db.execute('INSERT INTO venture_ledger VALUES(?,?,?,?,?,?,?)',

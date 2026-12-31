@@ -58,8 +58,8 @@ surfaced for review, never blindly retried as another paid request.
 ## Using Venture
 
 Choose **Venture** from Vision. New Venture opens a blank composer without saving
-an empty chat. Accepted work remains durable and recoverable, but enters history
-only when assistant text or a retained output file arrives. The history drawer
+an empty chat. Accepted requests appear in history even when a failure leaves
+no reply. The history drawer
 supports search, pagination, reopening and renaming. A local extractive scorer
 creates a title of at most four words from the first answered exchange, and a
 small topic classifier selects its graphic. Neither calls an API or downloads
@@ -107,6 +107,48 @@ processing status appear with responses. Retry creates another retained response
 branch instead of deleting the original. The composer supports attachments,
 stop and Gemini-backed microphone dictation on supported HTTPS browsers. Dictation is not a
 full-duplex voice call. See the dictation, profile and memory sections below.
+
+## Automatic checkpoints and recovery
+
+Open **Activity & backups** on a hosted run to see elapsed time, recent
+milestones, available summaries, the last successful response check and
+files saved so far. The 24-hour meter measures elapsed time against the
+Persistent deadline. The service cannot predict how much work remains.
+Only summaries returned by the API appear in Venture. **Draft follow-up**
+holds a message in the current tab for you to send later. It does not
+interrupt a running response. The [live steering API](https://developers.openai.com/api/docs/guides/steering)
+requires the original WebSocket connection. Venture uses durable background
+requests so the phone can disconnect.
+
+With **Code & files** on, Astra 6.3 Persistent opens a dedicated
+[Code Interpreter workspace](https://developers.openai.com/api/docs/guides/tools-code-interpreter)
+before model submission. Venture asks for intermediate files and a progress
+note on long tasks. Workspace creation and keeping it active can add
+[OpenAI container charges](https://developers.openai.com/api/docs/pricing)
+even if a task fails. Other hosted runs use the workspace once OpenAI
+identifies it. With Code & files off, Venture still saves visible answer text.
+
+- The PC checks active workspaces roughly once a minute and again when a run
+  finishes, fails or stops. Published files become private downloads in the
+  chat. **Save to PC** adds a separate copy in **AI Output**.
+- Downloads use temporary files. Venture checks available byte counts,
+  records a SHA-256 digest and replaces a previous copy only after a complete
+  transfer. A failed download does not block other files. Transient errors
+  at the end trigger up to six file-only retries over about 13 minutes.
+  A server restart can resume an ongoing run with a known response ID.
+- Keep the processor online. Checkpoints only contain material returned
+  by OpenAI. Missing workspace IDs, unpublished files, interrupted transfers,
+  disk exhaustion and expired workspaces can leave gaps. A workspace can
+  expire after 20 minutes of inactivity. The PC cannot restore expired files.
+- **Continue from saved work** opens an explicit confirmation for a new
+  billable request with the original settings, retained chat and attachments,
+  saved drafts and any new guidance. With no saved output, this starts from
+  the original request and files. Keep the original conversation until you
+  have downloaded anything you want to keep.
+- **Notify me** provides an alert while the page stays open. On servers with
+  Apple push configured, an additional per-run option can alert registered
+  iOS devices on the same account after the page closes. Generic alerts
+  omit prompts, file names and answers.
 
 ## Storage and manual recovery
 
@@ -202,7 +244,8 @@ still performs reasoning and code execution in OpenAI's environment.
 The PC rejects encrypted ZIPs, links, unsafe member paths, ZIPs over 150,000
 entries or 24 MiB of directory metadata, and more than 128 GiB expanded.
 Each entry may expand to the greater of 1 MiB and 200 times its compressed size.
-Other limits include 100 MiB retained per generated artifact,
+Other limits include 20 GiB per generated Venture file with 1 GiB of free
+space reserved on the processor, subject to upstream file limits,
 32-megapixel image inspection, up to 120 video frames, two-hour videos and
 eight-hour audio. Existing document extractor limits still apply. These are
 practical safeguards, not a claim to understand every file format perfectly.

@@ -29,6 +29,7 @@ try {
     Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "https://raw.githubusercontent.com/JRDN-R/vision/$Commit/vision-pc/Setup-Vision-PC.ps1" -OutFile $Updater -TimeoutSec 120
     if ((Get-Item -LiteralPath $Updater).Length -lt 1000) { throw 'The updater download is incomplete. Nothing was changed.' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Updater -Action Update -SourceRef $Commit
+    if ($LASTEXITCODE -eq 75) { Write-Warning 'Vision is busy. Retry after current tasks finish.'; exit 75 }
     if ($LASTEXITCODE -ne 0) { throw "Vision update reported an error ($LASTEXITCODE). Review its message before retrying." }
     if ($InstallContextModel) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Updater -Action InstallContextEngine -SourceRef $Commit

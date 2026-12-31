@@ -27,7 +27,7 @@ $DownloadDir = Join-Path $InstallRoot 'downloads'
 $PythonExe = Join-Path $RuntimeDir 'python.exe'
 $Utf8 = New-Object Text.UTF8Encoding($false)
 # Keep every activation/rollback path in sync, including optional workers.
-$ProcessorFiles = @('server.py','membership.py','ios_companion.py','ios_live_activities.py','ios_notifications.py','requirements-ios.txt','standalone.py','standalone-bridge.html','standalone-manifest.json','trials.py','media.py','uploaded_media.py','frame_analysis.py','frame_context.py','frame_fallback.py','luna_captions.py','luna_caption_worker.py','gemini_captions.py','gemini_caption_worker.py','title_eyes.py','title_eyes_standby.py','media_share.py','media_share_assignments.py', 'account_upgrade.py','project_naming.py','sessions.py','local_inference.py','local_standby.py','local_timing.py','local_calibration.py','local_progress.py','local_runtime.py','local_variants.py','local_ultra.py','local_reasoning.py','local_overdrive.py','setup_qwen_ultra.py','setup_qwen_overdrive.py','Qwen-Ultra.ps1','Overdrive-Windows.ps1','setup_local_variant.py','local_visual.py','local_visual_runtime.py','local_visual_media.py','local_acceptance.py','local_preferences.py','Local-AI.ps1','Local-AI.txt','local-model-manifest.json','setup_local_ai.py','venture.py','venture_output.py','venture_uploads.py','venture_parts.py','venture_images.py', 'venture_dictation.py', 'venture_workspace.py', 'model_parameters.py', 'model-parameters.json', 'venture_profile.py', 'venture_memory.py','venture_files.py','venture_billing.py','venture-pricing.json','transcription.py','firebase_auth.py','audit_logs.py','setup_local.py','requirements.txt','sound_model.py','setup_sound_events.py','sound-model-manifest.json','requirements-sound.txt','documents.py','document_worker.py','setup_documents.py','requirements-documents.txt','requirements-documents-full.txt','Document-Tools.ps1','gemini_processing.py','gemini_access.py','gemini_credentials.py','gemini-pricing.json','activity_dashboard.py','account_administration.py','context_engine.py','context_sources.py','context_embeddings.py','context_integration.py','context_visual.py','setup_context.py','requirements-context.txt','Context-Tools.ps1','vortex.py','vortex_profiles.py','vortex_meta.py','vortex_browser.py','vortex_imports.py','owned_assets.py','inspect_owned_assets.py','Durable-Assets.ps1','Durable-Assets.txt','vortex_network.py','vortex_worker.py','vortex_spotify.py','vortex_urls.py','vortex_adapters.py','vortex_race.py','vortex_services.py','vortex_egress.py','Vortex-Services.ps1','vortex-services.compose.yml','vortex-egress.Dockerfile','vortex-egress-policy.Dockerfile','vortex_egress_policy.sh','vortex-ingress.Dockerfile','requirements-vortex.txt','church_admin.py','church_notifications.py','church_browser.py','church_login.py','church_browser_install.py','requirements-church.txt','FirstUPCJax-Admins.ps1','church_oauth.py','church_mcp.py','church_runner.mjs','church_journal.mjs','church_scheduler.mjs','church_bridge.mjs','church-logo.svg')
+$ProcessorFiles = @('server.py','update_guard.py','membership.py','ios_companion.py','ios_live_activities.py','ios_notifications.py','requirements-ios.txt','standalone.py','standalone-bridge.html','standalone-manifest.json','trials.py','media.py','uploaded_media.py','frame_analysis.py','frame_context.py','frame_fallback.py','luna_captions.py','luna_caption_worker.py','gemini_captions.py','gemini_caption_worker.py','title_eyes.py','title_eyes_standby.py','media_share.py','media_share_assignments.py', 'account_upgrade.py','project_naming.py','sessions.py','local_inference.py','local_standby.py','local_timing.py','local_calibration.py','local_progress.py','local_runtime.py','local_variants.py','local_ultra.py','local_reasoning.py','local_overdrive.py','setup_qwen_ultra.py','setup_qwen_overdrive.py','Qwen-Ultra.ps1','Overdrive-Windows.ps1','setup_local_variant.py','local_visual.py','local_visual_runtime.py','local_visual_media.py','local_acceptance.py','local_preferences.py','Local-AI.ps1','Local-AI.txt','local-model-manifest.json','setup_local_ai.py','venture.py','venture_output.py','venture_uploads.py','venture_parts.py','venture_checkpoints.py','venture_images.py', 'venture_dictation.py', 'venture_workspace.py', 'model_parameters.py', 'model-parameters.json', 'venture_profile.py', 'venture_memory.py','venture_files.py','venture_billing.py','venture-pricing.json','transcription.py','firebase_auth.py','audit_logs.py','setup_local.py','requirements.txt','sound_model.py','setup_sound_events.py','sound-model-manifest.json','requirements-sound.txt','documents.py','document_worker.py','setup_documents.py','requirements-documents.txt','requirements-documents-full.txt','Document-Tools.ps1','gemini_processing.py','gemini_access.py','gemini_credentials.py','gemini-pricing.json','activity_dashboard.py','account_administration.py','context_engine.py','context_sources.py','context_embeddings.py','context_integration.py','context_visual.py','setup_context.py','requirements-context.txt','Context-Tools.ps1','vortex.py','vortex_profiles.py','vortex_meta.py','vortex_browser.py','vortex_imports.py','owned_assets.py','inspect_owned_assets.py','Durable-Assets.ps1','Durable-Assets.txt','vortex_network.py','vortex_worker.py','vortex_spotify.py','vortex_urls.py','vortex_adapters.py','vortex_race.py','vortex_services.py','vortex_egress.py','Vortex-Services.ps1','vortex-services.compose.yml','vortex-egress.Dockerfile','vortex-egress-policy.Dockerfile','vortex_egress_policy.sh','vortex-ingress.Dockerfile','requirements-vortex.txt','church_admin.py','church_notifications.py','church_browser.py','church_login.py','church_browser_install.py','requirements-church.txt','FirstUPCJax-Admins.ps1','church_oauth.py','church_mcp.py','church_runner.mjs','church_journal.mjs','church_scheduler.mjs','church_bridge.mjs','church-logo.svg')
 
 function Write-Stage([string]$Text) { Write-Host "`n$Text" -ForegroundColor Cyan }
 function Write-Utf8([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8) }
@@ -293,6 +293,49 @@ function Stop-ProcessorForChange {
     }
     throw 'The Vision task did not stop. No application files should be changed until it stops.'
 }
+function Get-ProcessorDataDirectory($Configuration) {
+    $Path = [string]$Configuration.dataDir
+    if (-not $Path) { $Path = 'data' }
+    if (-not [IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $InstallRoot $Path }
+    return [IO.Path]::GetFullPath($Path)
+}
+function Invoke-ProcessorIdleCheck([string]$StageDirectory, [string]$DataDirectory, [switch]$StopWhenIdle) {
+    $Guard = Join-Path $StageDirectory 'update_guard.py'
+    $Database = Join-Path $DataDirectory 'vision.sqlite3'
+    $Mode = if ($StopWhenIdle) { '--hold' } else { '--check' }
+    $Process = New-Object System.Diagnostics.Process
+    $Process.StartInfo.FileName = $PythonExe
+    $Process.StartInfo.Arguments = '-B "' + $Guard + '" ' + $Mode + ' "' + $Database + '"'
+    $Process.StartInfo.UseShellExecute = $false
+    $Process.StartInfo.CreateNoWindow = $true
+    $Process.StartInfo.RedirectStandardInput = $true
+    $Process.StartInfo.RedirectStandardOutput = $true
+    $Started = $false
+    try {
+        $Started = $Process.Start()
+        if (-not $Started) { throw 'Could not check active jobs. Update deferred.' }
+        $Response = $Process.StandardOutput.ReadLineAsync()
+        if (-not $Response.Wait(15000)) { throw 'The active job check timed out. Update deferred.' }
+        if ($Response.Result -eq 'busy') {
+            $script:UpdateBusy = $true
+            throw 'Update deferred. Vision has active jobs or transfers. Run the update again when idle.'
+        }
+        if ($Response.Result -ne 'idle' -or ($StopWhenIdle -and $Process.HasExited)) {
+            throw 'Could not verify that the processor is idle. The server was not stopped.'
+        }
+        if ($StopWhenIdle) {
+            # Keep the child's stdin pipe open until the task is fully stopped.
+            # Its SQLite reservation closes the race with incoming submissions.
+            Stop-ProcessorForChange
+        }
+    } finally {
+        if ($Started -and -not $Process.HasExited) {
+            $Process.StandardInput.Close()
+            if (-not $Process.WaitForExit(5000)) { $Process.Kill() }
+        }
+        $Process.Dispose()
+    }
+}
 function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$CheckGoogleSignIn = $false, [bool]$CheckSoundEvents = $false, [bool]$CheckDocuments = $false, [bool]$CheckContext = $false, [bool]$CheckLocalTranscription = $false, [bool]$CheckVortex = $false) {
     Initialize-ServerConfiguration $Configuration
     # Validate staged imports and a disposable context project before any downtime.
@@ -313,14 +356,12 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
     $Changed = $false
     $Stopped = $false
     try {
-        Stop-ProcessorForChange
+        $DataDirectory = Get-ProcessorDataDirectory $Configuration
+        Invoke-ProcessorIdleCheck $StageDirectory $DataDirectory -StopWhenIdle
         $Stopped = $true
         # A cold snapshot includes original projects, conversations, encrypted keys,
         # SQLite WAL sidecars and derived indexes. Expiring Vortex media must not
         # survive its deadline in a rollback copy. No live data is migrated first.
-        $DataDirectory = [string]$Configuration.dataDir
-        if (-not $DataDirectory) { $DataDirectory = Join-Path $InstallRoot 'data' }
-        if (-not [IO.Path]::IsPathRooted($DataDirectory)) { $DataDirectory = Join-Path $InstallRoot $DataDirectory }
         Invoke-Checked $PythonExe @((Join-Path $StageDirectory 'setup_context.py'),'--backup-data',$DataDirectory,'--destination',(Join-Path $BackupDirectory 'snapshot'),'--exclude-vortex-media')
         $BackupFiles = @($Files | ForEach-Object {
             $Entry = [ordered]@{ name = $_; existed = [bool]$PreviousFiles[$_] }
@@ -341,9 +382,11 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
         Stage-ExistingGeminiCredential $Configuration
         Start-ScheduledTask -TaskName $TaskName
         if (-not (Wait-Processor 'http://127.0.0.1:8765' $Configuration.token)) { throw 'The updated processor did not become healthy.' }
-        if ($CheckContext -or -not $Configuration.intelligentContext -or $Configuration.intelligentContext.enabled -ne $false) {
+        $CheckIndex = $CheckContext -or -not $Configuration.intelligentContext -or $Configuration.intelligentContext.enabled -ne $false
+        if ($CheckIndex -or $Action -eq 'Update') {
             $Health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/health' -Headers (Get-LocalDiagnosticHeaders $Configuration) -TimeoutSec 10
-            if ($Health.capabilities.intelligentContextV1 -ne $true) { throw 'The processor did not confirm the context engine as ready.' }
+            if ($CheckIndex -and $Health.capabilities.intelligentContextV1 -ne $true) { throw 'The processor did not confirm the context engine as ready.' }
+            if ($Action -eq 'Update' -and $Health.capabilities.ventureCheckpointsV1 -ne $true) { throw 'The processor did not confirm Venture checkpoints as ready.' }
         }
         if ($CheckLocalTranscription) {
             $Health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/health' -Headers (Get-LocalDiagnosticHeaders $Configuration) -TimeoutSec 10
@@ -389,7 +432,10 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
             throw "$Failure The application and configuration were not changed. Backup attempt: $BackupDirectory"
         }
         try {
-            Stop-ProcessorForChange
+            # A newly accepted job must also be protected during rollback.
+            if ((Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+                Invoke-ProcessorIdleCheck $StageDirectory $DataDirectory -StopWhenIdle
+            }
             Copy-Item -LiteralPath (Join-Path $BackupDirectory 'config.json') -Destination $ConfigPath -Force
             foreach ($File in $Files) {
                 if ($PreviousFiles[$File]) {
@@ -403,6 +449,8 @@ function Set-ProcessorUpdate($Configuration, [string]$StageDirectory, [bool]$Che
                 if (-not (Wait-Processor 'http://127.0.0.1:8765' $Configuration.token)) { throw 'The restored processor did not become healthy.' }
             }
         } catch {
+            # Activation changed files. This needs review, not an idle retry.
+            $script:UpdateBusy = $false
             throw "$Failure Recovery also needs attention: $($_.Exception.Message) Protected backup: $BackupDirectory"
         }
         throw "$Failure Previous application and configuration restored. Saved user data was not rolled back. Backup: $BackupDirectory"
@@ -824,6 +872,7 @@ try {
         # Stage source and install only missing/incompatible base dependencies
         # before the brief activation restart. Whisper packages/model are separate.
         Copy-ProcessorSource $StageDirectory
+        Invoke-ProcessorIdleCheck $StageDirectory (Get-ProcessorDataDirectory $Config)
         $CompileArguments = @('-m','py_compile') + @($ProcessorFiles | Where-Object { $_.EndsWith('.py') } | ForEach-Object { Join-Path $StageDirectory $_ })
         Invoke-Checked $PythonExe $CompileArguments
         Invoke-Checked $PythonExe @('-m','pip','--isolated','install','--index-url','https://pypi.org/simple','--disable-pip-version-check','--no-warn-script-location','--no-input','--only-binary=:all:','-r',(Join-Path $StageDirectory 'requirements.txt'))
@@ -839,7 +888,7 @@ try {
                 enabled = $true; projectId = $FirebaseProjectId
             }) -Force
         }
-        Write-Host 'Briefly restarting Vision. Saved projects, connection settings and installed models are retained.'
+        Write-Host 'Vision will restart briefly if idle. Saved projects, connection settings and installed models are retained.'
         Set-ProcessorUpdate $Config $StageDirectory ($Config.firebaseAuth.enabled -eq $true)
         if ($PSCommandPath -and [IO.Path]::GetFullPath($PSCommandPath) -ne (Join-Path $InstallRoot 'Setup-Vision-PC.ps1')) {
             Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $InstallRoot 'Setup-Vision-PC.ps1') -Force
@@ -969,6 +1018,7 @@ try {
     Write-Host 'Windows Settings > System > Power & sleep > Sleep > Never (while plugged in).'
 } catch {
     Write-Host "`nSetup stopped: $($_.Exception.Message)" -ForegroundColor Red
+    if ($script:UpdateBusy) { exit 75 }
     Write-Host 'You can run the same command again after fixing the issue. Existing connection tokens are preserved.'
     exit 1
 }

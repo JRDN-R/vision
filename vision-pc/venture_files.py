@@ -406,6 +406,9 @@ class Preparation:
         if large:
             self.sessions.update(rid,phase='Checking large file on the PC')
         digest=checksum(source, lambda:self.alive(rid))
+        if file.get('backupSHA256') and digest != file['backupSHA256']:
+            from sessions import UpstreamFailure
+            raise UpstreamFailure('A backed-up file changed on the PC. Check the saved copy before continuing. No new model request was sent.',409)
         # Include filename/type and pipeline version: equal bytes under different
         # extensions must not accidentally reuse the wrong parser or source name.
         version = ('zip-v3' if is_zip else 'v1') + ('-pc-' + input_handle(file) if large else '')

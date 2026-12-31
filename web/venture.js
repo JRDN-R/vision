@@ -85,7 +85,7 @@ function ventureInstall(){
  $('ventureSettings').addEventListener('input',ventureChangedSettings);$('ventureSettings').addEventListener('change',ventureChangedSettings);['pointermove','keydown','focusin','focusout'].forEach(type=>$('ventureSettings').addEventListener(type,ventureSettingsIdle));
  $('ventureSettings').addEventListener('pointerdown',()=>{venture.dragging=true;ventureSettingsIdle();});document.addEventListener('pointerup',()=>{venture.dragging=false;ventureSettingsIdle();});
  $('ventureCompose').onsubmit=event=>{event.preventDefault();void ventureSend();};$('ventureAttach').onclick=()=>$('ventureFileInput').click();$('ventureFileInput').onchange=event=>{ventureAddFiles(event.target.files);event.target.value='';};$('ventureStop').onclick=()=>void ventureCancel();
- $('ventureMessage').oninput=()=>{if(ventureRecording?.phase==='awaiting-space')ventureInsertDictation(ventureRecording);ventureResizeComposer();if(venture.current)venture.drafts.set(venture.current.id,$('ventureMessage').value);};
+ $('ventureMessage').oninput=()=>{if(ventureRecording?.phase==='awaiting-space')ventureInsertDictation(ventureRecording);ventureResizeComposer();venturePaintFootnote();if(venture.current)venture.drafts.set(venture.current.id,$('ventureMessage').value);};
  $('ventureMessage').onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&matchMedia('(pointer:fine)').matches){event.preventDefault();$('ventureCompose').requestSubmit();}};
  $('ventureCompose').addEventListener('paste',event=>{if(event.clipboardData?.files.length){ventureAddFiles(event.clipboardData.files);event.preventDefault();}});
  for(const type of ['dragenter','dragover'])root.addEventListener(type,event=>{if(event.dataTransfer?.types.includes('Files')){event.preventDefault();$('ventureCompose').classList.add('drop-active');}});
@@ -109,6 +109,7 @@ function ventureInstall(){
 function ventureSidebar(open){$('visionVenture').classList.toggle('history-open',open);$('ventureHistoryToggle').setAttribute('aria-expanded',String(open));const mobile=matchMedia('(max-width:760px)').matches;$('ventureScrim').hidden=!open||!mobile;$('ventureSidebar').inert=!open;$('visionVenture').querySelector('.venture-main').inert=mobile&&open;}
 function ventureIdentity(){
  const uid=ventureScope();if(uid===venture.uid)return;
+ ventureClearAlerts();
  ventureConfigureUploads();
  venture.pending?.controller?.abort();$('ventureUploadProgress').hidden=true;venture.transferSupported=false;venture.epoch++;venture.selection++;venture.uid=uid;if(typeof ventureCloseLocalInfo==='function')ventureCloseLocalInfo();if(typeof ventureImagesReset==='function')ventureImagesReset();if(typeof ventureContextReset==='function')ventureContextReset();venture.ready=false;venture.current=null;venture.runs=[];venture.history=[];venture.files=[];venture.drafts.clear();venture.editDraft=null;venture.editing=false;venture.pending=null;venture.calibration=null;venture.funding=null;venture.fundingError='';venture.fundingSerial=(venture.fundingSerial||0)+1;venture.fundingRequest=null;venture.fundingSaving=false;venture.models=null;venture.advanced=false;ventureCloseVariableEditor();$('ventureVariableList').replaceChildren();venture.localCapability=null;venture.modelsLoading=false;ventureUltraProgressState.clear();venture.ultraNoticePromise=null;document.querySelectorAll('.venture-local-image,.venture-ultra-notice,.venture-local-notice').forEach(d=>d.close());venture.modelNotice='';venture.fundingReturn=null;venture.sending=false;venture.cancelling=false;venture.polling=false;venture.cursor=0;venture.settings=ventureSettings();venture.preferenceRevision=undefined;venture.defaultEpoch='';venture.localAcknowledged=false;venture.explicitModelSelection=false;venture.profiles={};venture.savedSettingsVersion=venture.settingsVersion;venture.rendered.clear();ventureResetAvatar();$('ventureAvatarStatus').textContent='Photos are automatically cropped and compressed.';$('ventureStoragePath').textContent='';$('ventureStorageDetails').hidden=true;clearTimeout(venture.poll);clearTimeout(venture.settingsSaving);ventureStopDictation();
  $('ventureTurns')?.replaceChildren();$('ventureHistory')?.replaceChildren();$('ventureMessage').value='';$('ventureKey').value='';$('ventureSearch').value='';$('ventureAttachments').replaceChildren();$('ventureBalanceDialog').close();$('ventureRenameDialog').close();consoleClosePreview();ventureClose();
@@ -124,6 +125,7 @@ async function ventureOpen(){
  venture.open=true;venture.ready=false;$('visionConsole').hidden=true;$('visionVenture').hidden=false;ventureSidebar(matchMedia('(min-width:761px)').matches);venture.viewport?.();venturePaintAccount();ventureSetNotice('');const epoch=venture.epoch;
  try{const health=await ventureJSON('/health');if(epoch!==venture.epoch)return;if(!health.capabilities?.ventureV2)throw new Error('Venture needs the new FUPCJ Server update. Your existing board and saved projects are unchanged.');
  venture.advanced=health.capabilities.ventureAstraV1===true;
+ venture.checkpoints=health.capabilities.ventureCheckpointsV1===true;
  ventureConfigureUploads(health.capabilities);
  if(typeof ventureContextSetHealth==='function')ventureContextSetHealth(health);
  const prefs=await ventureJSON('/venture/preferences');if(epoch!==venture.epoch)return;ventureAcceptPreferences(prefs);venture.settings=ventureSettings(prefs.settings);venture.savedSettingsVersion=venture.settingsVersion;venturePaintSettings();void ventureLoadModels();await ventureLoadHistory();
@@ -152,7 +154,14 @@ async function ventureSelect(cid){if(typeof ventureCloseLocalInfo==='function')v
   if(venture.pending&&!venture.pending.form)void ventureCheckPending();
  }catch(error){if(serial===venture.selection){ventureAcceptLocalCapability({localModel:null});if(error.status===404||error.status===410){ventureRemember('selection',null);ventureBlank();void ventureLoadHistory();}ventureSetNotice(ventureError(error));venturePaintStatus();}}
 }
-function ventureResolvePending(){if(!venture.pending)return;const found=venture.runs.find(r=>r.clientRequestId===venture.pending.clientRequestId);if(found){ventureRemember('pending-'+venture.current.id,null);venture.pending=null;venture.uploadNotice=false;venture.editDraft=null;venture.files=[];$('ventureMessage').value='';venture.drafts.delete(venture.current.id);venturePaintAttachments();}}
+function ventureResolvePending(){
+ if(!venture.pending)return;
+ const found=venture.runs.find(r=>r.clientRequestId===venture.pending.clientRequestId);
+ if(!found)return;
+ const recovery=!!venture.pending.recoveryOf;
+ ventureRemember('pending-'+venture.current.id,null);venture.pending=null;venture.uploadNotice=false;
+ if(!recovery){venture.editDraft=null;venture.files=[];$('ventureMessage').value='';venture.drafts.delete(venture.current.id);venturePaintAttachments();}
+}
 async function ventureCheckPending(){
  if(venture.sending)return;
  const pending=venture.pending;
@@ -166,7 +175,7 @@ async function ventureCheckPending(){
   if(epoch!==venture.epoch||selection!==venture.selection||pending!==venture.pending)return;
   const found=data.runs?.find(r=>r.clientRequestId===pending.clientRequestId);
   if(found){const index=venture.runs.findIndex(r=>r.runId===found.runId),run={...found,ventureId:pending.cid};if(index<0)venture.runs.push(run);else venture.runs[index]=run;venture.runs.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.runId.localeCompare(b.runId));ventureResolvePending();ventureSetNotice('');venturePaint();}
-  else{ventureSetNotice('The server has not confirmed the earlier submission. This page no longer has its upload to retry. Start a new venture to attach your image. Any accepted work in this conversation stays saved.');venturePaintStatus();}
+  else{ventureSetNotice(pending.recoveryOf?'Recovery has not been confirmed. Check status before starting another paid request.':'The server has not confirmed the earlier submission. This page no longer has its upload to retry. Start a new venture to attach your image. Any accepted work in this conversation stays saved.');venturePaintStatus();}
  }catch(error){if(epoch===venture.epoch&&selection===venture.selection&&pending===venture.pending){ventureSetNotice(ventureError(error));venturePaintStatus();}}
 }
 function ventureSchedule(ms){clearTimeout(venture.poll);if(venture.open)venture.poll=setTimeout(()=>void venturePoll(),document.hidden?15000:ms);}
@@ -191,9 +200,11 @@ function venturePaint(){
 function ventureTurnHTML(run,index){
  const uploads=(run.attachments||[]).map((f,i)=>ventureIsImage(f)?'':'<button class="venture-upload" data-v-action="upload" data-file="'+i+'" title="Download original from PC">'+ventureIcon('file')+'<span>'+escapeHTML(f.name)+'<small>Saved on PC · Download</small></span></button>').join('');
  const outputFolder=run.artifacts?.find(f=>f.savedToPC&&f.pcFolder)?.pcFolder;
- const artifacts=(run.artifacts||[]).map((file,i)=>'<div class="venture-file-card"><button data-v-action="preview" data-file="'+i+'" '+(!file.ready?'disabled':'')+'>'+ventureIcon('file')+'<span>'+escapeHTML(file.name)+'<small>'+(file.error?escapeHTML(file.error):!file.ready?'Saving file…':file.savedToPC?'Saved to AI Output on PC':file.savedToPC===false?'Download ready · PC copy failed':'Saved on FUPCJ Server')+'</small></span></button><button class="v-icon" data-v-action="download" data-file="'+i+'" aria-label="Download '+escapeHTML(file.name)+'" '+(!file.ready?'disabled':'')+'>'+ventureIcon('download')+'</button></div>').join('');
- const text=run.text||ventureActive(run)?'':'<p class="venture-placeholder">'+(ventureActive(run)?'Working on it…':run.status==='cancelled'?'Stopped.':'No response text.')+'</p>';
- return ventureImageStrip(run)+'<div class="venture-user"><div>'+escapeHTML(run.message||'Use the attached project.')+'</div>'+(uploads?'<div class="venture-sent-uploads">'+uploads+'</div>':'')+'<div class="venture-prompt-actions"><button class="v-icon" data-v-action="copy-prompt" title="Copy prompt" aria-label="Copy prompt">'+ventureIcon('copy')+'</button><button class="v-icon" data-v-action="edit-prompt" title="Edit prompt" aria-label="Edit prompt">'+ventureIcon('edit')+'</button></div></div><div class="venture-assistant console-assistant-message"><div class="venture-response-meta">'+ventureModelBadge(run.model,run.runOptions?.mode,ventureLocalDetailsButton(run))+(run.retryOf?' <span>Regenerated response</span>':'')+'</div>'+'<div data-venture-progress>'+ventureLocalProgress(run)+'</div><div data-venture-notes></div><div class="venture-response-text" data-venture-text>'+text+'</div>'+(run.reasoningSummary?'<details class="venture-preparation"><summary>Reasoning summary</summary><p>'+escapeHTML(run.reasoningSummary)+'</p></details>':'')+ventureLocalEvidence(run)+consoleSourceLinks(run)+(typeof ventureContextRunDetails==='function'?ventureContextRunDetails(run):'')+(run.memorySources?.length?'<details class="venture-memory-sources"><summary>Context from past conversations</summary><p>'+run.memorySources.map(x=>escapeHTML(x.title)).join(' · ')+'</p></details>':'')+(artifacts?'<div class="venture-file-grid">'+artifacts+'</div>'+(outputFolder?'<details class="venture-preparation"><summary>PC folder</summary><p>'+escapeHTML(outputFolder)+'</p></details>':''):'')+(run.preparationNotes?.length?'<details class="venture-preparation"><summary>File preparation notes</summary><p>'+escapeHTML(run.preparationNotes.map(item=>typeof item==='string'?item:[item.name,...(item.notes||[])].join(' · ')).join('\n'))+'</p></details>':'')+(run.error?'<p class="venture-error">'+escapeHTML(run.error)+'</p>':'')+'<div class="venture-response-actions"><button class="v-icon" data-v-action="copy" title="Copy response" aria-label="Copy response" '+(!run.text?'disabled':'')+'>'+ventureIcon('copy')+'</button><button class="v-icon" data-v-action="retry" title="Regenerate response" aria-label="Regenerate response" '+(ventureActive(run)?'disabled':'')+'>'+ventureIcon('retry')+'</button><span>'+(!ventureActive(run)?run.status==='completed'?'':escapeHTML(run.status):'')+'</span></div></div>';
+ const artifacts=(run.artifacts||[]).map((file,i)=>'<div class="venture-file-card"><button data-v-action="preview" data-file="'+i+'" '+(!file.ready?'disabled':'')+'>'+ventureIcon('file')+'<span>'+escapeHTML(file.name)+'<small>'+ventureArtifactLabel(file)+'</small></span></button><button class="v-icon" data-v-action="download" data-file="'+i+'" aria-label="Download '+escapeHTML(file.name)+'" '+(!file.ready?'disabled':'')+'>'+ventureIcon('download')+'</button></div>').join('');
+ const text=run.text?'':ventureEmptyReply(run);
+ const progress=(run.checkpoint||run.canRecover===true)?ventureCheckpointHTML(run):ventureLocalProgress(run);
+ const origin=run.recoveryOf?'Recovery request':run.retryOf?'Regenerated response':'';
+ return ventureImageStrip(run)+'<div class="venture-user"><div>'+escapeHTML(run.message||'Use the attached project.')+'</div>'+(uploads?'<div class="venture-sent-uploads">'+uploads+'</div>':'')+'<div class="venture-prompt-actions"><button class="v-icon" data-v-action="copy-prompt" title="Copy prompt" aria-label="Copy prompt">'+ventureIcon('copy')+'</button><button class="v-icon" data-v-action="edit-prompt" title="Edit prompt" aria-label="Edit prompt">'+ventureIcon('edit')+'</button></div></div><div class="venture-assistant console-assistant-message"><div class="venture-response-meta">'+ventureModelBadge(run.model,run.runOptions?.mode,ventureLocalDetailsButton(run))+(origin?' <span>'+origin+'</span>':'')+'</div>'+'<div data-venture-progress>'+progress+'</div><div data-venture-notes></div><div class="venture-response-text" data-venture-text>'+text+'</div>'+(run.reasoningSummary?'<details class="venture-preparation"><summary>Reasoning summary</summary><p>'+escapeHTML(run.reasoningSummary)+'</p></details>':'')+ventureLocalEvidence(run)+consoleSourceLinks(run)+(typeof ventureContextRunDetails==='function'?ventureContextRunDetails(run):'')+(run.memorySources?.length?'<details class="venture-memory-sources"><summary>Context from past conversations</summary><p>'+run.memorySources.map(x=>escapeHTML(x.title)).join(' · ')+'</p></details>':'')+(artifacts?'<div class="venture-file-grid">'+artifacts+'</div>'+(outputFolder?'<details class="venture-preparation"><summary>PC folder</summary><p>'+escapeHTML(outputFolder)+'</p></details>':''):'')+(run.preparationNotes?.length?'<details class="venture-preparation"><summary>File preparation notes</summary><p>'+escapeHTML(run.preparationNotes.map(item=>typeof item==='string'?item:[item.name,...(item.notes||[])].join(' · ')).join('\n'))+'</p></details>':'')+(run.error?'<p class="venture-error">'+escapeHTML(run.error)+'</p>':'')+'<div class="venture-response-actions"><button class="v-icon" data-v-action="copy" title="Copy response" aria-label="Copy response" '+(!run.text?'disabled':'')+'>'+ventureIcon('copy')+'</button><button class="v-icon" data-v-action="retry" title="Regenerate response" aria-label="Regenerate response" '+(ventureActive(run)?'disabled':'')+'>'+ventureIcon('retry')+'</button><span>'+(!ventureActive(run)?run.status==='completed'?'':escapeHTML(run.status):'')+'</span></div></div>';
 }
 function ventureAnimateNewWords(node){
  if(!node.parentElement?.closest('.is-revealing'))return;
@@ -247,7 +258,7 @@ function ventureUpdateResponse(host,run,index){
  reveal.run=run;reveal.index=index;
  if(reveal.target===target){
   if(!active&&run.status!=='completed'&&reveal.timer){clearTimeout(reveal.timer);reveal.timer=null;reveal.shown=target;}
-  if(!target&&!active)host.innerHTML='<p class="venture-placeholder">'+(run.status==='cancelled'?'Stopped.':'No response text.')+'</p>';
+  if(!target&&!active)host.innerHTML=ventureEmptyReply(run);
   // Source/artifact availability can change after the last text batch.
   if(target&&!active&&!reveal.timer)ventureRenderResponse(host,target,run,index,false);
   return;
@@ -293,20 +304,23 @@ function venturePaintTurns(){
  const scroll=$('ventureTranscript'),bottom=scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<120,host=$('ventureTurns');
  for(const article of host.querySelectorAll('[data-venture-run]'))if(!venture.runs.some(r=>r.runId===article.dataset.ventureRun)){clearTimeout(article.querySelector('[data-venture-text]')?.ventureReveal?.timer);venture.rendered.delete(article.dataset.ventureRun);article.remove();}
  if(!venture.runs.length){if(!host.querySelector('.venture-welcome'))host.innerHTML='<div class="venture-welcome"><div class="venture-welcome-mark">'+ventureBrandIcon()+'</div><span>VENTURE</span><h1>Where will you venture?</h1><p>Ask a question. Bring your files.<br>Pick up where you left off.</p><div class="venture-welcome-chips"><button data-v-action="attach">'+ventureIcon('plus')+' Bring your files</button><button data-v-action="board">Use your Vision board</button></div></div>';return;}
- host.querySelector('.venture-welcome')?.remove();for(const [index,run] of venture.runs.entries()){let article=host.querySelector('[data-venture-run="'+CSS.escape(run.runId)+'"]');if(!article){article=document.createElement('article');article.className='venture-turn';article.dataset.ventureRun=run.runId;const next=venture.runs[index+1];const nextNode=next&&host.querySelector('[data-venture-run="'+CSS.escape(next.runId)+'"]');host.insertBefore(article,nextNode||null);}const signature=JSON.stringify([run.sequence,run.status,run.text,run.reasoningSummary,run.artifacts,run.attachments,run.error,run.preparationNotes,run.localVisualEvidence,run.contextMetrics,run.boardContext,run.memorySources,run.memoryEnabled,run.localQueue,run.phase,index]);if(venture.rendered.get(run.runId)!==signature){ventureUpdateTurn(article,run,index);venture.rendered.set(run.runId,signature);}}
+ host.querySelector('.venture-welcome')?.remove();for(const [index,run] of venture.runs.entries()){ventureFinishAlert(run);let article=host.querySelector('[data-venture-run="'+CSS.escape(run.runId)+'"]');if(!article){article=document.createElement('article');article.className='venture-turn';article.dataset.ventureRun=run.runId;const next=venture.runs[index+1];const nextNode=next&&host.querySelector('[data-venture-run="'+CSS.escape(next.runId)+'"]');host.insertBefore(article,nextNode||null);}const signature=JSON.stringify([run.sequence,run.status,run.checkpoint,run.canRecover,run.recoveryOf,run.text,run.reasoningSummary,run.artifacts,run.attachments,run.error,run.preparationNotes,run.localVisualEvidence,run.contextMetrics,run.boardContext,run.memorySources,run.memoryEnabled,run.localQueue,run.phase,index]);if(venture.rendered.get(run.runId)!==signature){ventureUpdateTurn(article,run,index);venture.rendered.set(run.runId,signature);}}
+ ventureRefreshElapsed();
  ventureHydrateImages();if(bottom)scroll.scrollTop=scroll.scrollHeight;
 }
 function venturePaintStatus(){
+ void ventureSyncDeviceAlerts();
  if(typeof renderActivity==='function')renderActivity();
  if(!$('ventureSettings').hidden)venturePaintTokenUsage();
  const active=venture.runs.find(ventureActive),pending=!!venture.pending;$('ventureSend').hidden=!!active&&!venture.sending;$('ventureStop').hidden=!active||venture.sending;$('ventureStop').disabled=!!venture.cancelling;$('ventureSend').disabled=!venture.ready||venture.sending||pending||!!active||ventureDictationBusy();
  const transferring=ventureUploadActive(venture.pending);
  $('ventureMessage').readOnly=venture.sending||pending;
+ $('ventureMessage').placeholder=active?'Draft a follow-up for after this run…':'Where will you venture?';
  $('ventureAttach').disabled=venture.sending||pending;
  $('ventureIncludeBoard').disabled=venture.sending||pending;
  for(const button of $('ventureAttachments').querySelectorAll?.('[data-remove]')||[])button.disabled=venture.sending||pending;
  $('ventureCancelUpload').hidden=!transferring;
- $('ventureActivity').textContent=venture.sending?(venture.pending?.progress||'Uploading… Keep this page open.'):transferring?'Upload paused. Keep this page open.':pending?(venture.pending.form?'Submission unconfirmed. Retry with the same request ID.':'Earlier submission unconfirmed. Check status or start a new venture.'):active?ventureLoadingLabels(active)[0]:venture.notice?'Review the message above.':'Ready when you are.';$('ventureActivity').classList.toggle('working',!!active||venture.sending);$('ventureActivity').parentElement.classList.toggle('pending',pending);
+ $('ventureActivity').textContent=venture.sending?(venture.pending?.progress||'Uploading… Keep this page open.'):transferring?'Upload paused. Keep this page open.':pending?(venture.pending.form?'Submission unconfirmed. Retry with the same request ID.':'Earlier submission unconfirmed. Check status or start a new venture.'):active?(active.checkpoint?ventureCheckpointTitle(active):ventureLoadingLabels(active)[0]):venture.notice?'Review the message above.':'Ready when you are.';$('ventureActivity').classList.toggle('working',!!active||venture.sending);$('ventureActivity').parentElement.classList.toggle('pending',pending);
  $('ventureCheck').hidden=!!(pending&&venture.sending)||(!venture.notice&&!pending)||(venture.uploadNotice&&!pending);$('ventureCheck').textContent=transferring?'Resume upload':venture.pending?.form?'Retry same submission':'Check status';$('ventureCheck').disabled=venture.sending;
  $('venturePendingNew').hidden=!pending||!!venture.pending.form;$('venturePendingNew').disabled=venture.sending||!venture.ready;
  venturePaintFootnote();
@@ -317,6 +331,7 @@ function venturePaintFootnote(){
   venture.sending?'Keep this page open until the PC confirms submission.':
   venture.pending?'Starting a new venture keeps any accepted work saved in this conversation.':
   venture.files.length?ventureAttachmentGuide():
+  venture.runs.some(ventureActive)&&$('ventureMessage').value.trim()?'Draft kept in this tab. Send it after this run finishes.':
   venture.runs.some(ventureActive)?'FUPCJ Server keeps working after you close the browser. Reopen Venture to see progress.':
   'Accepted requests continue after closing the browser while FUPCJ stays online.';
 }
@@ -371,7 +386,9 @@ async function venturePostPending(){
  const pending=venture.pending;if(!pending?.form)return;
  const epoch=venture.epoch;venture.sending=true;ventureSetNotice('');venturePaintStatus();
  try{
-  const run=pending.form instanceof FormData?
+  const run=pending.recoveryOf?
+   await ventureJSON(venturePath(pending.cid)+'/runs/'+encodeURIComponent(pending.recoveryOf)+'/recover','POST',pending.form.options):
+   pending.form instanceof FormData?
    await (await ventureFetch(ventureRunPath(pending.cid),{method:'POST',body:pending.form})).json():
    await ventureSubmitTransfer(pending,epoch);
   if(epoch!==venture.epoch||pending!==venture.pending)return;
@@ -424,6 +441,11 @@ async function ventureTurnAction(event){
  if(action==='attach'){$('ventureFileInput').click();return;}if(action==='board'){$('ventureIncludeBoard').checked=true;if(typeof ventureContextSchedule==='function')ventureContextSchedule(0);$('ventureMessage').focus();return;}
  const article=button.closest('[data-venture-run]'),run=venture.runs.find(r=>r.runId===article?.dataset.ventureRun);if(!run)return;const index=Number(button.dataset.file??button.dataset.artifact??button.dataset.index);
  if(action==='local-info'){ventureOpenLocalInfo(run,button);return;}
+ if(action==='recover'){ventureOpenRecovery(run);return;}
+ if(action==='draft-download'&&run.text){download(new Blob([run.text],{type:'text/plain;charset=utf-8'}),'Venture-partial.txt');return;}
+ if(action==='follow-up'){$('ventureMessage').focus();$('ventureFootnote').textContent='Draft kept in this tab. Send it after this run finishes.';return;}
+ if(action==='alert'){await ventureToggleAlert(run);return;}
+ if(action==='notify-apple'){await ventureSyncDeviceAlerts(true);return;}
  button.disabled=true;try{if(action==='image')await ventureOpenImage(run,index);else if(action==='local-visual')await ventureOpenLocalVisual(run,index);else if(action==='copy'||action==='copy-prompt'){await consoleCopyText(action==='copy-prompt'?run.message||'':ventureIsLocal(run.model)?ventureLocalResponseParts(run.text).text:run.text);ventureCopyFeedback(button);}else if(action==='edit-prompt')await ventureEditPrompt(run);else if(action==='retry'){if(!confirm('Generate another response to this message? The original stays saved.'+(ventureIsLocal()?' Local inference has no API token charge.':' This uses API credits.')))return;await ventureSend(run);}else if(action==='preview')await consolePreviewArtifact(run,index);else if(action==='download'){const file=run.artifacts[index];download(await consoleArtifactBlob(file,run),R.safeFilename(file.name));}else if(action==='upload'){const response=await ventureFetch(venturePath(run.ventureId)+'/uploads/'+encodeURIComponent(run.runId)+'/'+index);download(await response.blob(),R.safeFilename(run.attachments[index].name));}}catch(error){ventureSetNotice(ventureError(error));}finally{button.disabled=false;}
 }
 function ventureEfforts(){return ventureParameterProfile()?.efforts||['auto'];}

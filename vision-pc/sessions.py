@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -28,7 +27,7 @@ ID = re.compile(r'^[A-Za-z0-9_-]{1,200}$')
 
 from model_parameters import (ASTRA_63, ASTRA_OPTIONS, expand_message, output_limit as model_output_token_limit,
                               validate_parameters, validate_variables)
-from venture_output import save_outputs
+import venture_checkpoints as checkpoints
 
 
 class UpstreamFailure(Exception):
@@ -183,6 +182,7 @@ class Sessions:
         self.app, self.db, self.Error, self.instructions = app, connect_db, api_error, instructions
         self.wake, self.stop = threading.Event(), threading.Event()
         self.worker_lock = threading.Lock()
+        self.checkpoints = checkpoints.Checkpoints(self)
         self.register_routes()
         from venture import Venture
         self.venture = Venture(self)
@@ -225,6 +225,7 @@ class Sessions:
             # relative AI Output folder. The private download path never changes.
             if 'pc_folder' not in {r[1] for r in db.execute('PRAGMA table_info(run_artifacts)')}:
                 db.execute('ALTER TABLE run_artifacts ADD COLUMN pc_folder TEXT')
+            self.checkpoints.initialize(db)
             columns = {r[1] for r in db.execute('PRAGMA table_info(project_runs)')}
             if 'run_options_json' not in columns:
                 db.execute("ALTER TABLE project_runs ADD COLUMN run_options_json TEXT NOT NULL DEFAULT '{}'")
@@ -299,6 +300,8 @@ class Sessions:
         options = normalize_run_options(json.loads(value.get('run_options_json') or '{}'))
         citations = [a for item in response.get('output', []) for c in item.get('content', []) for a in c.get('annotations', []) if a.get('type') == 'url_citation' and re.match(r'^https?://', str(a.get('url', '')))]
         return dict(provider=value.get('provider','openai'), localQueue=self.local.snapshot(value), boardContext=({k:v for k,v in json.loads(value.get('board_context_json') or '{}').items() if k!='owner'} or None), contextMetrics=json.loads(value.get('context_metrics_json') or 'null'), memoryEnabled=bool(value.get('venture_memory_enabled')),memorySources=self.venture.memory.visible_sources(value),preparationNotes=json.loads(value.get('venture_preparation_json') or '[]'), retryOf=value.get('venture_retry_of'),
+                    checkpoint=checkpoints.public(value, files), recoveryOf=value.get('venture_recovery_of'),
+                    canRecover=self.venture.can_recover(value),
                     runOptions=options, maxOutputTokens=value['max_tokens'], **response_details(value, response, options),
                     citations=[dict(url=a['url'], title=str(a.get('title') or a['url'])[:300]) for a in citations[:100]],runId=value['id'], projectId=value['project_id'], clientRequestId=value['client_id'],
                     status=status if status in TERMINAL or status == 'queued' else 'in_progress', phase=value['phase'],
@@ -309,11 +312,23 @@ class Sessions:
                     localVisualEvidence=json.loads(value.get('local_visual_json') or '[]'),
                     attachments=[{k: v[k] for k in ('name', 'mime', 'size')} for v in json.loads(value['inputs_json'])],
                     artifacts=[dict(id=f['id'], name=f['name'], mime=f['mime'], size=f['size'],
-                                    ready=bool(f['path']), error=f['error'],
+                                    ready=bool(f['path']), error=f['error'], backupAt=checkpoints.iso(f['backup_at']),
                                     **({'savedToPC': bool(f['pc_folder'])} if f['pc_folder'] is not None else {}),
                                     **({'pcFolder': f['pc_folder']} if f['pc_folder'] else {})) for f in files])
 
     def update(self, run_id, **fields):
+        # HTTP errors and interrupted submissions may never yield a final
+        # Response. Persist a file-only finalization job before dropping the
+        # credential. It cannot submit a response or run tool continuations.
+        if fields.get('status') in ('cancelled', 'error') and fields.get('key_cipher') is None:
+            prior = self.row(run_id)
+            if (prior.get('checkpoint_json') and prior.get('container_id') and prior.get('key_cipher')
+                    and prior['status'] in ('submitting', 'in_progress')):
+                status = 'failed' if fields['status']=='error' else 'cancelled'
+                failed = dict(status=status, output=[], error={'message':fields.get('error')})
+                fields.pop('key_cipher', None)
+                fields.update(status='saving', phase='Checking for recoverable files',
+                              context_pending_parent=None, response_json=json.dumps(failed), next_attempt=0)
         # Serialize terminal accounting/mirroring with deletion. Never recreate
         # run events or recovery files after a delete has committed.
         with self.venture.mirror_lock:
@@ -323,7 +338,12 @@ class Sessions:
         fields['updated_at'] = time.time()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            previous_status = db.execute('SELECT status FROM project_runs WHERE id=?', (run_id,)).fetchone()
+            previous_status = db.execute('''SELECT status,checkpoint_json,run_options_json,text,provider,
+                EXISTS(SELECT 1 FROM venture_conversations c WHERE c.id=r.project_id AND c.deleted_at IS NULL) AS venture
+                FROM project_runs r WHERE id=?''', (run_id,)).fetchone()
+            change = fields.pop('checkpoint_change', {})
+            if previous_status and previous_status['venture'] and previous_status['provider']=='openai':
+                checkpoints.advance(previous_status, fields, change)
             db.execute('UPDATE project_runs SET ' + ','.join(k+'=?' for k in fields) + ',sequence=sequence+1 WHERE id=?', [*fields.values(), run_id])
         snap = self.snapshot(run_id)
         with self.db() as db:
@@ -446,9 +466,14 @@ class Sessions:
             self.context.saved(project_id)
             return jsonify(revision=revision+1, updatedAt=now)
 
+        @app.post('/api/venture/conversations/<project_id>/runs/<recovery_id>/recover')
         @app.route('/api/projects/<project_id>/runs', methods=['GET', 'POST'])
-        def persistent_runs(project_id):
+        def persistent_runs(project_id, recovery_id=None):
             self.project(project_id)
+            if recovery_id is not None:
+                self.venture.lookup(project_id,self.venture.account())
+                if not request.is_json:
+                    raise self.Error('Confirm recovery from the saved conversation.')
             if request.method == 'GET':
                 with self.db() as db:
                     rows = db.execute('SELECT * FROM project_runs WHERE project_id=? ORDER BY created_at,id', (project_id,)).fetchall()
@@ -462,7 +487,7 @@ class Sessions:
             if request.is_json:
                 if not venture or g.auth_kind != 'firebase-google':
                     raise self.Error('Sign in to send a Venture message.', 403)
-                request.max_content_length = 2*1024*1024
+                request.max_content_length = 64*1024 if recovery_id is not None else 2*1024*1024
                 options = request.get_json(silent=True)
             else:
                 request.max_content_length = upload_limit + (1024*1024 if venture else 0)
@@ -477,10 +502,19 @@ class Sessions:
             client_id = options.get('clientRequestId', '')
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', client_id):
                 raise self.Error('The message identifier was missing or invalid. Please send again.')
+            if recovery_id is not None and (options.get('confirmed') is not True or
+                    set(options) - {'clientRequestId','confirmed','message'}):
+                raise self.Error('Confirm that recovery starts a new request that may incur API charges.')
+            def replay(old):
+                if old['venture_recovery_of'] != recovery_id:
+                    raise self.Error('That message identifier belongs to a different request.',409)
+                return jsonify(self.snapshot(dict(old))), 202
             with self.db() as db:
                 old = db.execute('SELECT * FROM project_runs WHERE project_id=? AND client_id=?', (project_id, client_id)).fetchone()
             if old:
-                return jsonify(self.snapshot(dict(old))), 202
+                return replay(old)
+            if recovery_id is not None:
+                options = self.venture.recovery_options(project_id,recovery_id,options)
             local = options.get('model') in ('qwen3.8-local','qwen-ultra-local')
             selected_local_profile = None
             if g.auth_kind == 'firebase-google' and venture:
@@ -605,7 +639,7 @@ class Sessions:
                     if old:
                         import shutil
                         shutil.rmtree(directory, ignore_errors=True)
-                        return jsonify(self.snapshot(dict(old))), 202
+                        return replay(old)
                     for referenced in (previous,retry_of):
                         if referenced and not db.execute('SELECT 1 FROM project_runs WHERE id=? AND project_id=?',(referenced,project_id)).fetchone():
                             raise self.Error('The conversation was edited. Reload before sending.',409)
@@ -623,7 +657,7 @@ class Sessions:
                     db.execute('''INSERT INTO project_runs(id,project_id,client_id,status,phase,message,model,max_tokens,previous_id,key_cipher,inputs_json,project_prompt,created_at,updated_at)
                         VALUES(?,?,?,'queued','Waiting for FUPCJ Server',?,?,?,?,?,?,?,?,?)''',
                         (run_id, project_id, client_id, message, model, limit, previous, cipher, json.dumps(inputs), str(options.get('projectPrompt') or '')[:250000], now, now))
-                    db.execute('UPDATE project_runs SET run_options_json=?,venture_retry_of=?,venture_memory_enabled=?,board_context_json=? WHERE id=?', (json.dumps(run_options), retry_of, int(memory_enabled), json.dumps(board_context) if board_context else None, run_id))
+                    db.execute('UPDATE project_runs SET run_options_json=?,venture_retry_of=?,venture_recovery_of=?,venture_memory_enabled=?,board_context_json=? WHERE id=?', (json.dumps(run_options), retry_of, recovery_id, int(memory_enabled), json.dumps(board_context) if board_context else None, run_id))
                     if local:
                         profile = selected_local_profile  # Immutable server-resolved variant for this accepted run.
                         db.execute("UPDATE project_runs SET provider='local_llama_cpp',local_profile_json=? WHERE id=?", (json.dumps(profile),run_id))
@@ -730,11 +764,11 @@ class Sessions:
             row = dict(record)
             if row.get('provider') == 'local_llama_cpp':
                 continue
-            if row.get('context_pending_parent'):
+            if row['status'] == 'saving' and row['response_json']:
+                self.update(row['id'], phase='Resuming saved files', next_attempt=0)
+            elif row.get('context_pending_parent'):
                 self.update(row['id'], status='error', phase='Check interrupted context continuation', key_cipher=None,
                             error='A retrieval continuation was interrupted before its new response ID was saved. Check OpenAI usage before retrying; it was not submitted again.')
-            elif row['status'] == 'saving' and row['response_json']:
-                self.update(row['id'], phase='Resuming saved files', next_attempt=0)
             elif row['response_id']:
                 self.update(row['id'], status='in_progress', phase='Reconnecting after restart', next_attempt=0)
             elif row['status'] == 'preparing':
@@ -755,7 +789,10 @@ class Sessions:
     def prepare_payload(self, row, key):
         options = normalize_run_options(json.loads(row.get('run_options_json') or '{}'))
         chain = self.lineage(row)
+        self.venture.restore_checkpoint(chain)
         previous = next((item for item in reversed(chain[:-1]) if item.get('provider', 'openai') == 'openai' and item['response_id'] and item['status'] in ('completed', 'incomplete')), None)
+        if row.get('venture_recovery_of'):
+            previous = None
         if any(item.get('provider') == 'local_llama_cpp' for item in chain):
             previous = None
         if previous and previous.get('venture_key_id') and row.get('venture_key_id') != previous['venture_key_id']:
@@ -767,13 +804,14 @@ class Sessions:
             previous=None
         files = json.loads(row['inputs_json'])
         container = None
-        if options['codeInterpreter'] and previous and previous['container_id']:
+        dedicated = (row['model'] == ASTRA_63 and options['mode'] == 'persistent'
+                     and options['codeInterpreter'] and self.venture.ensure(row['project_id']) is not None)
+        if options['codeInterpreter'] and not dedicated and previous and previous['container_id']:
             try:
                 candidate = self.call_json(key, 'GET', '/containers/'+previous['container_id'])
                 if candidate.get('status') == 'active':
                     container = previous['container_id']
-                    if row.get('board_context_json'):
-                        self.update(row['id'],container_id=container)
+                    self.update(row['id'],container_id=container)
             except UpstreamFailure as error:
                 if error.status not in (404, 410):
                     raise
@@ -783,7 +821,8 @@ class Sessions:
                 files.extend(json.loads(item['inputs_json']))
                 with self.db() as db:
                     artifacts = db.execute('SELECT * FROM run_artifacts WHERE run_id=? AND path IS NOT NULL', (item['id'],)).fetchall()
-                files.extend(dict(path=f['path'], name=f['name'], mime=f['mime'], size=f['size']) for f in artifacts)
+                files.extend(dict(path=f['path'], name=f['name'], mime=f['mime'], size=f['size'],
+                                  backupSHA256=f['backup_sha256']) for f in artifacts)
         if not options['codeInterpreter']:
             files = []
         venture = self.venture.ensure(row['project_id'])
@@ -826,6 +865,10 @@ class Sessions:
                         with self.db() as db:
                             db.execute('INSERT OR REPLACE INTO context_uploads VALUES(?,?,?,NULL)',
                                        (row['id'],'attachment:'+hashlib.sha256(file['path'].encode()).hexdigest(),result['id']))
+        if dedicated:
+            if self.row(row['id'])['cancel_requested']:
+                raise InterruptedError()
+            container = self.checkpoints.workspace(row, key, uploaded)
         message = row['message'] or 'Carry out the task specified in the attached project instructions.'
         payload = dict(model=row['model'], instructions=self.instructions,
                        input=message, background=True, stream=True, store=True, max_output_tokens=row['max_tokens'],
@@ -864,6 +907,12 @@ class Sessions:
                 'Cite source filenames and pages or timestamps. Be clear about material preparation limitations, and never claim to have inspected missing pages or untranscribed speech. '
                 'Create requested deliverables in the container and return registered downloadable file citations. '
                 'Use readable Markdown. Do not expose private chain-of-thought; show only brief progress summaries.')
+            if dedicated:
+                payload['instructions'] += (
+                    ' For long tasks, save useful partial deliverables as real files in /mnt/data at meaningful'
+                    ' milestones. Include a concise progress.md listing verified work, remaining steps and'
+                    ' how to resume when helpful. Use stable filenames as work evolves. Never include private'
+                    ' reasoning or secrets in progress notes. Cite final deliverables in the answer.')
             if not options['codeInterpreter']:
                 payload['instructions'] += ' Code execution is disabled for this turn; do not claim to open files or create downloads.'
             if part_inputs:
@@ -894,7 +943,8 @@ class Sessions:
         return payload
 
     def absorb_response(self, run_id, response, replace_text=True):
-        fields = {}
+        row = self.row(run_id)
+        fields = dict(checkpoint_change=checkpoints.observation(row, response))
         rid = response.get('id')
         if rid and ID.fullmatch(str(rid)):
             fields['response_id'] = rid
@@ -913,9 +963,12 @@ class Sessions:
                     text.append(content.get('text', ''))
                 elif content.get('type') == 'refusal':
                     text.append(content.get('refusal', ''))
-        if text and replace_text:
-            fields['text'] = '\n\n'.join(text)
         status = response.get('status')
+        draft = '\n\n'.join(text)
+        polling = json.loads(row.get('run_options_json') or '{}').get('mode')=='persistent'
+        shorter = (status in ('incomplete','failed','cancelled') and row['text'].startswith(draft))
+        if draft and not shorter and (replace_text or (polling and len(draft)>len(row['text']))):
+            fields['text'] = draft
         if status in ('completed', 'incomplete', 'failed', 'cancelled'):
             self.context.record_response(self.row(run_id), response)
             fields.update(status='saving', phase='Saving response and files', response_json=json.dumps(response))
@@ -946,8 +999,17 @@ class Sessions:
                 if kind == 'response.output_text.delta':
                     pending_text += str(event.get('delta', ''))
                     if time.monotonic() - last_write >= .25:
-                        self.update(run_id, text=pending_text, upstream_sequence=cursor, phase='Writing response')
+                        self.update(run_id, text=pending_text, upstream_sequence=cursor, phase='Writing response',
+                                    checkpoint_change={'contact':True})
                         last_write = time.monotonic()
+                elif kind in ('response.output_item.added', 'response.output_item.done') and event.get('item'):
+                    item = event['item']
+                    extras = {}
+                    if item.get('type') == 'code_interpreter_call' and ID.fullmatch(str(item.get('container_id') or '')):
+                        extras['container_id'] = item['container_id']
+                    obs = checkpoints.observation(current, {'output':[item]})
+                    if obs.get('tools') or obs.get('summary'):
+                        self.update(run_id, text=pending_text, upstream_sequence=cursor, checkpoint_change=obs, **extras)
                 elif event.get('response'):
                     self.update(run_id, text=pending_text, upstream_sequence=cursor)
                     self.absorb_response(run_id, event['response'])
@@ -967,78 +1029,7 @@ class Sessions:
             self.update(run_id, text=pending_text, upstream_sequence=cursor)
 
     def retain_artifacts(self, row, key, response):
-        candidates = {}
-        for item in response.get('output', []):
-            for content in item.get('content', []):
-                for annotation in content.get('annotations', []):
-                    if annotation.get('type') == 'container_file_citation':
-                        cid, fid = annotation.get('container_id', ''), annotation.get('file_id', '')
-                        if ID.fullmatch(cid) and ID.fullmatch(fid):
-                            candidates[(cid, fid)] = safe_name(annotation.get('filename') or fid)
-        cited = set(candidates)
-        # Retain other generated files as well as files cited in the final answer.
-        if row['container_id']:
-            try:
-                params = {'limit': 100}
-                while True:
-                    page = self.call_json(key, 'GET', '/containers/'+row['container_id']+'/files', params=params)
-                    for file in page.get('data', []):
-                        if file.get('source') == 'assistant' and ID.fullmatch(str(file.get('id', ''))):
-                            candidates[(row['container_id'], file['id'])] = safe_name(file.get('path') or file.get('filename') or file['id'])
-                    last = page.get('last_id')
-                    if not page.get('has_more') or not isinstance(last, str) or not ID.fullmatch(last) or params.get('after') == last:
-                        break
-                    params['after'] = last
-            except UpstreamFailure:
-                pass  # citations still provide the final deliverables
-        cited_names = {candidates[item] for item in cited}
-        for (cid, fid), name in candidates.items():
-            with self.db() as db:
-                old = db.execute('SELECT * FROM run_artifacts WHERE run_id=? AND container_id=? AND file_id=?', (row['id'], cid, fid)).fetchone()
-                if old and old['path']:
-                    continue
-                aid = old['id'] if old else secrets.token_hex(16)
-                mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
-                cached = db.execute('''SELECT a.path,a.size FROM run_artifacts a JOIN project_runs r ON r.id=a.run_id
-                    WHERE r.project_id=? AND a.container_id=? AND a.file_id=? AND a.path IS NOT NULL LIMIT 1''',
-                    (row['project_id'], cid, fid)).fetchone()
-                reusable = cached and Path(cached['path']).is_file()
-                # A reused container can list last turn's report under the same
-                # name as this turn's citation. Keep that copy on its own turn
-                # so the new inline download resolves to exactly one file.
-                if reusable and not old and (cid, fid) not in cited and name in cited_names:
-                    continue
-                db.execute('INSERT OR IGNORE INTO run_artifacts(id,run_id,container_id,file_id,name,mime) VALUES(?,?,?,?,?,?)', (aid, row['id'], cid, fid, name, mime))
-                if reusable:
-                    db.execute('UPDATE run_artifacts SET path=?,size=?,error=NULL WHERE id=?', (cached['path'], cached['size'], aid))
-                    continue
-            path = self.venture.artifact_path(row, aid, name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix('.part')
-            try:
-                source = self.call(key, 'GET', f'/containers/{cid}/files/{fid}/content', stream=True)
-                size = 0
-                try:
-                    with temporary.open('wb') as output:
-                        for chunk in source.iter_content(65536):
-                            size += len(chunk)
-                            if size > ARTIFACT_LIMIT:
-                                raise UpstreamFailure('This generated file exceeds the 100 MB retention limit.', 413)
-                            output.write(chunk)
-                finally:
-                    source.close()
-                os.replace(temporary, path)
-                with self.db() as db:
-                    db.execute('UPDATE run_artifacts SET path=?,size=?,error=NULL WHERE id=?', (str(path), size, aid))
-            except (UpstreamFailure, requests.RequestException) as error:
-                with self.db() as db:
-                    db.execute('UPDATE run_artifacts SET error=? WHERE id=?', ('FUPCJ Server could not retain this file: '+str(error).replace(key, '[redacted]')[:400], aid))
-                if isinstance(error, requests.RequestException) or getattr(error, 'status', 500) >= 500 or getattr(error, 'status', 500) == 429:
-                    raise UpstreamFailure('Reconnecting to save generated files.')
-            finally:
-                temporary.unlink(missing_ok=True)
-            self.update(row['id'])
-        save_outputs(self.venture, row, cited)
+        return self.checkpoints.collect(row, key, response)
 
     def submit_response(self, run_id, key, payload):
         if payload.get('stream', True):
@@ -1097,7 +1088,8 @@ class Sessions:
                 self.submit_response(run_id, key, payload)
                 submitted = True
             row = self.row(run_id)
-            if row['status'] not in TERMINAL and not row['response_id']:
+            if (row['status'] not in TERMINAL and not row['response_id']
+                    and not (row['status']=='saving' and row['response_json'])):
                 self.update(run_id, status='error', phase='Check interrupted submission', key_cipher=None,
                             error='OpenAI did not return a saved response ID. Check your OpenAI usage before starting another run; this request will not be submitted again automatically.')
                 return True
@@ -1115,7 +1107,18 @@ class Sessions:
             if row['status'] == 'saving':
                 response = json.loads(row['response_json'])
                 self.context.record_response(row, response)
-                self.retain_artifacts(row, key, response)
+                retry_files = self.retain_artifacts(row, key, response)
+                if retry_files and not row.get('checkpoint_json'):
+                    self.update(run_id, phase='Reconnecting to save generated files', next_attempt=time.time()+10)
+                    return True
+                retries = json.loads(row.get('checkpoint_json') or '{}').get('retries', 0)
+                if (retry_files and not row['cancel_requested'] and retries < len(checkpoints.RETRIES)
+                        and row.get('checkpoint_json')):
+                    self.update(run_id, phase='Retrying file backup', next_attempt=time.time()+checkpoints.RETRIES[retries],
+                                checkpoint_change=dict(retries=retries+1))
+                    return True
+                if retries:
+                    self.update(run_id, checkpoint_change=dict(retries=0))
                 followup = self.context.continuation(row, response, key) if response.get('status')=='completed' else None
                 if followup is False:
                     self.update(run_id, status='incomplete', phase='Context retrieval limit reached', key_cipher=None,
@@ -1201,4 +1204,5 @@ class Sessions:
         self.context.start()
         self.stop.clear()
         self.local.standby.start()
+        threading.Thread(target=self.checkpoints.loop, name='venture-backups', daemon=True).start()
         threading.Thread(target=self.loop, name='vision-responses', daemon=True).start()

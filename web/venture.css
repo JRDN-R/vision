@@ -303,3 +303,70 @@ body:has(#visionVenture:not([hidden])) .queue-indicator { display: none !importa
  .venture-root .venture-settings.has-astra .venture-feature-grid label{font-size:10px}
  #ventureAstraPanel select{font-size:14px}
 }
+
+/* Checkpoints use real PC events. Progress stays indeterminate. */
+.v-checkpoint{
+ --run-muted:#afbfaf;
+ margin:8px 0 17px;
+ padding:14px 16px 11px;
+ color:#dce6df;
+ background:#19211e;
+ border:1px solid #35473d;
+ border-radius:16px;
+ font-size:13px;
+ line-height:1.5;
+ font-variant-numeric:tabular-nums;
+}
+.v-checkpoint.is-stopped{background:#221f1b;border-color:#534235;--run-muted:#c3b8a8}
+.v-checkpoint.is-done{padding:0;background:none;border:0;margin:0 0 8px}
+.v-checkpoint-heading{display:flex;align-items:center;gap:9px;min-height:26px}
+.v-checkpoint-heading strong{font-weight:600;font-size:14px;color:#e1ebff}
+.v-checkpoint-heading [data-elapsed]{margin-left:auto;white-space:nowrap;color:#c5d7f4;font-size:12px}
+.v-checkpoint.is-stopped .v-checkpoint-heading :is(strong,[data-elapsed]){color:#ffd2aa}
+.v-checkpoint .venture-progress-track{height:3px;margin:12px 0 11px}
+.v-checkpoint p{margin:7px 0 0}
+.v-checkpoint .v-checkpoint-warning{color:#ffcc8d}
+.v-checkpoint-contact,.v-checkpoint-log,.v-checkpoint-alert{font-size:12px;color:var(--run-muted)}
+.v-checkpoint-contact{margin-top:3px}
+.v-checkpoint-alert:empty{display:none}
+.v-checkpoint-log{margin-top:4px}
+.v-checkpoint-log summary{display:flex;align-items:center;gap:9px;min-height:40px;list-style:none;cursor:pointer;color:#c9dabf}
+.v-checkpoint-log summary::-webkit-details-marker{display:none}
+.v-checkpoint-log summary:before{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin:0 2px}
+.v-checkpoint-log[open] summary:before{transform:rotate(45deg);margin-top:-3px}
+.v-checkpoint.is-done .v-checkpoint-log summary{min-height:28px;color:#a4b59e}
+.v-checkpoint-log[open]{margin-bottom:14px}
+.v-checkpoint-log dl{margin:4px 0 9px;display:grid;gap:5px}
+.v-checkpoint-log dl div{display:flex;justify-content:space-between;gap:8px}
+.v-checkpoint-log dd{margin:0;color:#d5dfd5}
+.v-checkpoint-limit{margin-bottom:11px}
+.v-checkpoint-limit meter{display:block;margin:2px 0 5px;width:100%;height:10px}
+.v-checkpoint-log .v-checkpoint-summary{color:#dce6df;white-space:pre-line}
+.v-checkpoint-log ol{position:relative;padding:0;margin:12px 0 4px;list-style:none}
+.v-checkpoint-log li{position:relative;display:grid;grid-template-columns:92px minmax(0,1fr);gap:6px;padding:4px 0 5px 15px}
+.v-checkpoint-log li:before{content:"";position:absolute;left:0;top:10px;border-radius:50%;width:6px;height:6px;background:#7f8f80}
+.v-checkpoint-log li:first-child:before{background:var(--accent)}
+.v-checkpoint-log li:not(:last-child):after{content:"";position:absolute;top:16px;bottom:-10px;left:2px;border-left:1px solid #546156}
+.v-checkpoint-log li span{color:#d5dfd5}
+.v-checkpoint-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.venture-root .v-checkpoint-actions button{background:#263029;color:#d2e1cb;font-weight:500;font-size:12px;border:1px solid #425644;border-radius:10px;padding:7px 12px;min-height:40px}
+.venture-root .v-checkpoint-actions button:hover,.venture-root .v-checkpoint-actions button[aria-pressed=true]{border-color:#8cad73;color:var(--accent)}
+.venture-root .v-checkpoint-actions [data-v-action=recover]{background:var(--accent);color:#182012;border-color:transparent}
+.venture-root .v-checkpoint-actions [data-v-action=recover]:hover{color:#182012;filter:brightness(1.06)}
+.v-checkpoint :is(button,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.venture-recovery-dialog{width:430px;max-height:90dvh;overflow:auto;padding:22px;background:#1b211d;border-color:#43523e;color:#e3eade;font-size:14px;line-height:1.5}
+.venture-recovery-dialog h2{font-size:20px}
+.venture-recovery-dialog p{font-size:13px;color:#bdcabc}
+.venture-recovery-dialog .v-recovery-cost{color:#f4cf9f}
+.venture-recovery-dialog label{font-size:12px}
+.venture-recovery-dialog textarea{display:block;box-sizing:border-box;width:100%;margin:7px 0 0;padding:10px 12px;resize:vertical;min-height:76px;max-height:35dvh;border:1px solid #51634c;border-radius:9px;background:#131813;color:inherit;font-family:inherit;font-size:16px;line-height:1.45}
+.venture-recovery-dialog .dialog-actions{flex-wrap:wrap;gap:8px;margin-top:14px}
+.venture-recovery-dialog button{font-size:13px;min-height:42px}
+@media(max-width:420px){
+ .v-checkpoint{padding:12px 13px}
+ .v-checkpoint-heading{gap:7px}
+ .v-checkpoint-heading strong{font-size:13px}
+ .v-checkpoint-log li{grid-template-columns:80px minmax(0,1fr)}
+ .v-checkpoint-actions button{flex:auto}
+ .venture-recovery-dialog{padding:18px}
+}

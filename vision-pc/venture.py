@@ -155,6 +155,8 @@ class Venture:
                 db.execute('ALTER TABLE project_runs ADD COLUMN venture_memory_sources TEXT')
             if 'venture_retry_of' not in columns:
                 db.execute('ALTER TABLE project_runs ADD COLUMN venture_retry_of TEXT')
+            if 'venture_recovery_of' not in columns:
+                db.execute('ALTER TABLE project_runs ADD COLUMN venture_recovery_of TEXT')
             if 'venture_preparation_json' not in columns:
                 db.execute('ALTER TABLE project_runs ADD COLUMN venture_preparation_json TEXT')
             # Non-destructive discovery of older account-owned conversations.
@@ -229,6 +231,79 @@ class Venture:
         if not self.ensure(row['project_id']):
             return self.app.config['DATA_DIR']/'projects'/row['project_id']/row['id']/(aid+'.artifact')
         return self.root(row['project_id'])/'generated'/row['id']/(aid+'-'+disk_name(name))
+
+    @staticmethod
+    def can_recover(row):
+        return (row.get('provider','openai') == 'openai'
+                and row['status'] in ('error','incomplete','cancelled'))
+
+    def recovery_options(self,cid,rid,options):
+        """Build one explicitly approved new turn from the server's retained branch."""
+        source = self.sessions.row(rid,cid)
+        if not self.can_recover(source):
+            raise self.Error('Only a failed, incomplete or stopped hosted response can be continued.',409)
+        guidance = options.get('message','')
+        if not isinstance(guidance,str) or len(guidance)>4000:
+            raise self.Error('Keep your additional instructions to 4,000 characters or fewer.')
+        settings = json.loads(source['run_options_json'] or '{}')
+        if settings.get('codeInterpreter',True):
+            self.check_recovery_files(self.sessions.lineage(source))
+        board = json.loads(source.get('board_context_json') or 'null')
+        if board:
+            if board.pop('owner',None) != self.account():
+                raise self.Error('The original board is unavailable for this account.',409)
+        message = ('Continue the original task from the saved work. Verify any partial answers '
+                   'and draft files before using them. If no progress was saved, start from '
+                   'the original request and attachments.')
+        if guidance.strip():
+            message += '\n\n' + guidance.strip()
+        return dict(clientRequestId=options['clientRequestId'],previousRunId=rid,
+                    model=source['model'],maxOutputTokens=source['max_tokens'],
+                    message=message,projectPrompt=source['project_prompt'],runOptions=settings,
+                    memoryEnabled=bool(source.get('venture_memory_enabled')),boardContext=board)
+
+    def check_recovery_files(self,chain):
+        """Only intact retained files of this conversation, including shared retry inputs."""
+        from venture_parts import retained_file
+        cid = chain[-1]['project_id']
+        root = self.root(cid)
+        legacy = self.app.config['DATA_DIR']/'projects'/cid
+        with self.db() as db:
+            retained = {r[0] for r in db.execute('SELECT id FROM project_runs WHERE project_id=?',(cid,))}
+            files = [(f,'uploads') for turn in chain for f in json.loads(turn['inputs_json'])]
+            for turn in chain:
+                files.extend((f,'generated') for f in db.execute(
+                    'SELECT path,size FROM run_artifacts WHERE run_id=? AND path IS NOT NULL',(turn['id'],)))
+        checked = set()
+        try:
+            for record,folder in files:
+                path = Path(record['path'])
+                identifier = (path,folder,record['size'])
+                if identifier in checked:
+                    continue
+                if (path.parent.name not in retained or path.parent.parent not in (root/folder,legacy)
+                        or not retained_file(path,path.parent.parent,record['size'])):
+                    raise ValueError()
+                checked.add(identifier)
+        except (ValueError,OSError,TypeError):
+            raise self.Error('A saved file is missing or changed. Reattach it in a new message before continuing.',409) from None
+
+    def restore_checkpoint(self,chain):
+        """Rebuild visible history in memory only. Never replay hidden reasoning or API state."""
+        if chain[-1].get('venture_recovery_of') and json.loads(chain[-1]['run_options_json']).get('codeInterpreter',True):
+            self.check_recovery_files(chain)
+        for source,turn in zip(chain,chain[1:]):
+            if turn.get('venture_recovery_of') != source['id'] or source['text']:
+                continue
+            text = json.loads(source.get('checkpoint_json') or '{}').get('partialText')
+            if not text:
+                # Older servers sometimes saved partial displayed text only in an earlier snapshot.
+                with self.db() as db:
+                    events = db.execute('SELECT snapshot_json FROM run_events WHERE run_id=? ORDER BY sequence DESC LIMIT 151',
+                                        (source['id'],))
+                    text = next((value for event in events if (value := json.loads(event[0]).get('text'))),'')
+            if isinstance(text,str):
+                source['text'] = text
 
     def metadata(self,row: dict) -> dict:
         return dict(id=row['id'],title=row['title'],graphic=row.get('graphic','conversation'),manualTitle=bool(row['manual_title']),
@@ -484,8 +559,8 @@ class Venture:
                 return jsonify(conversation=self.metadata(self.lookup(cid,uid))),201
             term=str(request.args.get('q','')).strip()[:150]
             cursor=request.args.get('before','')
-            # Drafts and requests with no assistant output remain recoverable by
-            # ID, but never take up a place in the user's conversation history.
+            # Accepted requests include failed runs with no reply to make
+            # recovery available in history. Keep empty drafts out of the list.
             clauses=['uid=?','deleted_at IS NULL',"EXISTS(SELECT 1 FROM project_runs r WHERE r.project_id=venture_conversations.id)"];params=[uid]
             if term:clauses.append("title LIKE ? ESCAPE '\\'");params.append('%'+re.sub(r'([%_\\])',r'\\\1',term)+'%')
             if cursor:

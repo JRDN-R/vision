@@ -80,6 +80,7 @@ function ventureAstraWarnings(){
  const persistent=o.mode==='persistent';
  $('ventureAstra-effort').disabled=persistent;
  if(persistent)notes.push('Persistent reasoning can run for up to 24 hours and cost more. Astra manages effort within the output limit.');
+ if(persistent&&o.codeInterpreter&&venture.checkpoints)notes.push('Code & files opens a workspace at the start. Keeping it active for automatic backups can add OpenAI container charges.');
  if(o.serviceTier==='fast')notes.push('Fast uses twice the Standard token rate.');
  if(o.textFormat==='json_object')notes.push('Replies use a JSON object. Generated files still appear below the reply.');
  const warning=$('ventureAstraWarning');warning.hidden=!notes.length;warning.textContent=notes.join(' ');
@@ -92,6 +93,7 @@ function venturePaintOutput(){
  $('ventureOutputHelp').textContent=save.disabled?'Turn on Code & files to save copies on this PC.':save.checked?
   'New files are copied to AI Output by chat on FUPCJ. Deleting the chat removes its copies. PC administrators can access them.':
   'Keep a separate copy by chat on FUPCJ. You can download files on your phone either way.';
+ if(!save.disabled&&venture.checkpoints)$('ventureOutputHelp').textContent+=' Venture automatically backs up available files in this private chat even with the extra copy off.';
 }
 function venturePaintAdvanced(){
  const astra=venture.settings.model===VENTURE_ASTRA,advanced=astra&&venture.advanced;
@@ -166,4 +168,210 @@ function ventureInstallAdvanced(){
   if(editing)delete variables[editing];
   ventureCommitVariables({...variables,[key]:value});
  };
+}
+
+// Display what the processor actually captured. A deadline is a time limit,
+// and a successful poll is not evidence of additional model output.
+function ventureCheckpointTime(value){
+ const ms=Date.parse(value);
+ return Number.isFinite(ms)?new Date(ms).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',second:'2-digit'}):'';
+}
+function ventureElapsed(seconds){
+ const s=Math.max(0,Math.floor(seconds));
+ return s<3600?ventureLocalDuration(s):Math.floor(s/3600)+'h '+String(Math.floor(s/60)%60).padStart(2,'0')+'m';
+}
+function ventureCheckpointCounts(run){
+ const cp=run.checkpoint||{},files=(run.artifacts||[]).filter(f=>f.ready);
+ return {
+  saved:Math.max(files.length,Number(cp.savedFiles)||0),
+  bytes:Number(cp.savedBytes)||files.reduce((sum,f)=>sum+(Number(f.size)||0),0),
+  text:Math.max(run.text?.length||0,Number(cp.textChars)||0)
+ };
+}
+function ventureHasSavedWork(run){
+ const counts=ventureCheckpointCounts(run);
+ return counts.saved>0||counts.text>0;
+}
+function ventureCheckpointTitle(run){
+ if(!ventureActive(run))return {error:'Run failed',incomplete:'Partial response',cancelled:'Run stopped',completed:'Complete'}[run.status];
+ return run.checkpoint?.activity||run.phase||'Working';
+}
+function ventureCheckpointHTML(run){
+ const cp=run.checkpoint||{},active=ventureActive(run),done=run.status==='completed';
+ const {saved,bytes,text}=ventureCheckpointCounts(run);
+ const savedLabel=saved+' file'+(saved===1?'':'s')+' saved'+(bytes?' · '+ventureUploadSize(bytes):'');
+ const stored=[saved?savedLabel:'',text&&!done?text.toLocaleString()+' characters saved':''].filter(Boolean).join(' · ');
+ const elapsedStart=Date.parse(run.createdAt),elapsedEnd=active?Date.now():Date.parse(run.updatedAt);
+ const elapsed=Number.isFinite(elapsedEnd-elapsedStart)?Math.max(0,(elapsedEnd-elapsedStart)/1000):null;
+ const duration=elapsed===null?'':ventureElapsed(elapsed);
+ const when=ventureCheckpointTime;
+ const steps=(cp.events||[]).slice(-12).reverse().map(step=>'<li><time>'+escapeHTML(when(step.at))+'</time><span>'+escapeHTML(step.label)+'</span></li>').join('');
+ const metrics=[['code','Code runs'],['web','Web searches'],['files','File lookups']].filter(([key])=>Number.isSafeInteger(cp.tools?.[key])&&cp.tools[key]>0).map(([key,label])=>label+' · '+cp.tools[key]);
+ const persistent=cp.persistent||run.runOptions?.mode==='persistent';
+ const timings=[
+  ['Started',when(run.createdAt)],['Last API contact',when(cp.lastContactAt)],
+  ['Files checked',when(cp.lastCheckedAt)],['Latest save',when(cp.lastSavedAt)]
+ ].filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+escapeHTML(v)+'</dd></div>').join('');
+ const detail='<details class="v-checkpoint-log"><summary>'+(done?['Activity',duration,saved?savedLabel:''].filter(Boolean).join(' · '):'Activity & backups')+'</summary>'+
+  (persistent&&elapsed!==null?'<div class="v-checkpoint-limit">Time used · '+duration+' of up to 24h<meter aria-label="Elapsed time against 24-hour limit" min="0" max="86400" value="'+Math.min(86400,Math.floor(elapsed))+'"></meter>Time includes setup and waiting.'+(active?' Completion time is unknown.':'')+'</div>':'')+
+  (timings?'<dl>'+timings+'</dl>':'')+(metrics.length?'<p>'+metrics.join(' · ')+'</p>':'')+
+  (cp.backups?'<p>The PC saves files it can retrieve. Downloads stay with this chat until you delete it or edit the original prompt.</p>':'')+
+  (cp.summary&&cp.summary!==run.reasoningSummary?'<p class="v-checkpoint-summary"><strong>Latest summary</strong><br>'+escapeHTML(cp.summary)+'</p>':'')+
+  (steps?'<ol aria-label="Latest events first">'+steps+'</ol>':'')+'</details>';
+ const warning='<p class="v-checkpoint-warning"'+(cp.warning?'':' hidden')+'>'+escapeHTML(cp.warning||'')+'</p>';
+ if(done)return '<div class="v-checkpoint is-done">'+detail+warning+'</div>';
+ const waiting=cp.backups?'Automatic backups on · Waiting for output':'Waiting for response text.';
+ const unavailable=run.attachments?.length?'No output is available. The original uploads are listed above.':'No output is available for this run.';
+ const contact='<div class="v-checkpoint-contact"'+(active&&when(cp.lastContactAt)?'':' hidden')+'>Last API contact · '+escapeHTML(when(cp.lastContactAt))+'</div>';
+ const label=active&&persistent?'Persistent · ':'';
+ const recovering=run.canRecover===true&&!active;
+ const watched=ventureAlerts.has(run.runId);
+ const apple=active&&ventureDeviceAlerts?.runId===run.runId?ventureDeviceAlerts:null;
+ const registered=apple?.available||apple?.enabled;
+ const device=registered?'<button type="button" data-v-action="notify-apple" aria-pressed="'+!!apple.enabled+'"'+(apple.loading?' disabled':'')+'>'+(apple.enabled?'Apple alerts on':'Notify iPhone or iPad')+'</button>':'';
+ const alertStatus=[watched?ventureAlerts.get(run.runId).label:'',apple?.enabled?'Enabled for registered Apple devices, even if you close this page.':'',apple?.error].filter(Boolean).join(' ');
+ const controls=active?'<button type="button" data-v-action="follow-up">Draft follow-up</button><button type="button" data-v-action="alert" aria-pressed="'+watched+'">'+(watched?'Page alerts on':registered?'Alert this page':'Notify me')+'</button>'+device:
+   recovering?'<button type="button" data-v-action="recover">'+(saved||text?'Continue from saved work':'Restart from original')+'</button>':'';
+ const action=controls+(run.text?'<button type="button" data-v-action="draft-download">Download partial text</button>':'');
+ return '<section class="v-checkpoint '+(active?'is-active':'is-stopped')+'" aria-label="Run progress">'+
+  '<div class="v-checkpoint-heading">'+(active?'<venture-loading-symbol aria-hidden="true"></venture-loading-symbol>':'')+
+  '<strong role="status">'+escapeHTML(label+ventureCheckpointTitle(run))+'</strong><span data-elapsed aria-label="Elapsed time">'+duration+'</span></div>'+
+  '<div class="venture-progress-track" role="progressbar" aria-label="Request in progress"'+(active?'':' hidden')+'><span></span></div>'+
+  '<p class="v-checkpoint-saved">'+(stored||escapeHTML(active?waiting:unavailable))+'</p>'+contact+warning+detail+
+  (action?'<div class="v-checkpoint-actions">'+action+'</div>':'')+
+  '<p class="v-checkpoint-alert" role="status">'+escapeHTML(alertStatus)+'</p></section>';
+}
+function ventureRefreshElapsed(){
+ const run=venture.runs.find(r=>r.checkpoint&&ventureActive(r));
+ if(!run)return;
+ const elapsed=(Date.now()-Date.parse(run.createdAt))/1000;
+ const clock=$('ventureTurns').querySelector('.v-checkpoint.is-active [data-elapsed]');
+ if(clock&&Number.isFinite(elapsed))clock.textContent=ventureElapsed(elapsed);
+}
+function ventureEmptyReply(run){
+ if(ventureActive(run)||run.status==='error'||run.canRecover||ventureHasSavedWork(run))return '';
+ return '<p class="venture-placeholder">'+(run.status==='cancelled'?'Stopped.':'No response text.')+'</p>';
+}
+function ventureArtifactLabel(file){
+ if(!file.ready)return escapeHTML(file.error||'Saving file…');
+ const when=ventureCheckpointTime(file.backupAt);
+ const saved=file.savedToPC?'Saved to AI Output on PC':file.savedToPC===false?'Download ready · PC copy failed':'Saved on FUPCJ Server';
+ return escapeHTML(saved+(when?' · '+when:'')+(file.error?' · '+file.error:''));
+}
+
+// This opt-in lasts for the current page. Background watches only check the
+// requested run. Notifications never contain chat titles, prompts or filenames.
+const ventureAlerts=new Map();
+let ventureDeviceAlerts=null;
+function ventureClearAlerts(){
+ for(const entry of ventureAlerts.values())clearTimeout(entry.timer);
+ ventureAlerts.clear();ventureDeviceAlerts=null;
+ document.querySelector('.venture-recovery-dialog')?.close();
+}
+// Check eligibility once per open chat. A GET never enrolls a device.
+async function ventureSyncDeviceAlerts(toggle=false){
+ const run=venture.runs.find(ventureActive),cid=venture.current?.id,selection=venture.selection;
+ if(!run?.checkpoint||!venture.checkpoints||!cid){ventureDeviceAlerts=null;return;}
+ const runId=run.runId,previous=ventureDeviceAlerts;
+ const same=previous?.runId===runId&&previous.selection===selection;
+ if(toggle){
+  if(!same||previous.loading||(!previous.available&&!previous.enabled))return;
+  if(!previous.enabled&&!confirm('Send a status alert to all registered iPhones and iPads on this account ('+previous.devices+') when this run ends? Delivery is best effort. The alert omits your messages and files.'))return;
+ }else if(same)return;
+ const state=ventureDeviceAlerts={...(same?previous:{}),runId,selection,loading:true,error:''};
+ if(toggle){venture.rendered.delete(runId);venturePaintTurns();}
+ try{
+  const path=venturePath(cid)+'/runs/'+encodeURIComponent(runId)+'/alerts';
+  const data=toggle?await ventureJSON(path,'PUT',{enabled:!previous.enabled}):await ventureJSON(path);
+  state.enabled=data.enabled===true;
+  state.available=data.available===true;
+  state.devices=Number(data.devices)||0;
+  if(toggle&&!previous.enabled&&!state.enabled)state.error='Apple alerts are unavailable. Use page alerts instead.';
+ }catch{
+  if(toggle)state.error='Could not confirm Apple alerts. Reopen the chat to check.';
+ }finally{
+  state.loading=false;
+  if(ventureDeviceAlerts===state&&selection===venture.selection&&cid===venture.current?.id){
+   venture.rendered.delete(runId);venturePaintTurns();
+  }
+ }
+}
+function ventureFinishAlert(run){
+ const entry=ventureAlerts.get(run.runId);
+ if(!entry||ventureActive(run))return;
+ clearTimeout(entry.timer);ventureAlerts.delete(run.runId);
+ if(entry.epoch!==venture.epoch)return;
+ const message=run.status==='completed'?'Your Venture response is ready.':'A Venture run '+({error:'failed',incomplete:'ended early',cancelled:'stopped'}[run.status]||'ended')+'. '+(ventureHasSavedWork(run)?'Saved work is available.':'Open the chat for details.');
+ toast(message,run.status==='error');
+ if(entry.system&&typeof Notification!=='undefined'&&Notification.permission==='granted'){
+  try{
+   const notice=new Notification('Venture',{body:message,tag:'venture-'+run.runId});
+   notice.onclick=()=>{window.focus();notice.close();if(entry.epoch===venture.epoch&&venture.open&&venture.current?.id!==entry.cid)void ventureSelect(entry.cid);};
+  }catch{/* Mobile browsers may support only in-app alerts. */}
+ }
+}
+function ventureWatchAlert(id,entry){
+ if(ventureAlerts.get(id)!==entry)return;
+ entry.timer=setTimeout(async()=>{
+  if(ventureAlerts.get(id)!==entry)return;
+  if(!venture.open||venture.current?.id!==entry.cid){
+   try{
+    const run=await ventureJSON(ventureRunPath(entry.cid)+'/'+encodeURIComponent(id));
+    if(ventureAlerts.get(id)===entry&&run.runId===id)ventureFinishAlert(run);
+   }catch(error){
+    if([401,403,404,410].includes(error.status)&&ventureAlerts.get(id)===entry)ventureAlerts.delete(id);
+   }
+  }
+  ventureWatchAlert(id,entry);
+ },20000);
+}
+async function ventureToggleAlert(run){
+ const id=run.runId,epoch=venture.epoch,cid=venture.current?.id;
+ if(!cid||!ventureActive(run))return;
+ if(ventureAlerts.has(id)){
+  clearTimeout(ventureAlerts.get(id).timer);ventureAlerts.delete(id);
+ }else{
+  let system=false;
+  if(typeof Notification!=='undefined')try{
+   system=(Notification.permission==='default'?await Notification.requestPermission():Notification.permission)==='granted';
+  }catch{/* Permission unavailable. */}
+  if(epoch!==venture.epoch||cid!==venture.current?.id)return;
+  const latest=venture.runs.find(r=>r.runId===id);
+  if(!latest)return;
+  const entry={epoch,cid,system,label:system?'Alerts enabled while this page stays open.':'In-app alerts only. Keep this page open.'};
+  ventureAlerts.set(id,entry);
+  if(ventureActive(latest))ventureWatchAlert(id,entry);else ventureFinishAlert(latest);
+ }
+ venture.rendered.delete(id);venturePaintTurns();
+}
+
+function ventureOpenRecovery(run){
+ if(!run.canRecover||ventureActive(run)||!venture.ready||venture.pending||venture.sending||venture.runs.some(ventureActive)||ventureDictationBusy()){
+  ventureSetNotice('Finish the current request before starting recovery.');return;
+ }
+ const epoch=venture.epoch,cid=venture.current.id,saved=ventureHasSavedWork(run);
+ const dialog=document.createElement('dialog');
+ dialog.className='venture-modal venture-recovery-dialog';dialog.setAttribute('aria-labelledby','ventureRecoveryTitle');
+ dialog.innerHTML='<form><h2 id="ventureRecoveryTitle">'+(saved?'Continue from saved work?':'Restart from the original?')+'</h2>'+
+  '<p>'+(saved?'The new request will use the original prompt, available files and saved work.':'There is no saved output. The new request starts over with the original prompt and available uploads.')+'</p>'+
+  '<p class="v-recovery-cost">This starts a new '+escapeHTML(ventureModelIdentity(run.model,run.runOptions?.mode).name)+' request with the original settings and uses API credits. The previous run stays saved.</p>'+
+  '<label>Additional instructions (optional)<textarea rows="3" maxlength="4000" placeholder="What should change this time?"></textarea></label>'+
+  '<div class="dialog-actions"><button type="button" autofocus>Cancel</button><button type="submit" class="primary">Start new request</button></div></form>';
+ document.body.appendChild(dialog);
+ const input=dialog.querySelector('textarea');
+ dialog.querySelector('[type="button"]').onclick=()=>dialog.close();
+ dialog.querySelector('form').onsubmit=event=>{
+  event.preventDefault();
+  if(!dialog.open)return;
+  dialog.close();
+  if(epoch!==venture.epoch||cid!==venture.current?.id||venture.sending||venture.pending||venture.runs.some(ventureActive))return;
+  // Only IDs are durable. A lost acknowledgment may be retried manually
+  // with this same ID, without a second paid submission or disappearing draft.
+  const clientRequestId=ventureId(),options={clientRequestId,confirmed:true,message:input.value.trim()};
+  ventureRemember('pending-'+cid,{cid,clientRequestId,recoveryOf:run.runId});
+  venture.pending={cid,clientRequestId,recoveryOf:run.runId,form:{options},submitted:true,progress:'Starting a new request…'};
+  void venturePostPending();
+ };
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ dialog.showModal();
 }

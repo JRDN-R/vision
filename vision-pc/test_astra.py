@@ -86,13 +86,16 @@ class AstraTests(unittest.TestCase):
     def test_persistent_cancel_wakes_worker_without_new_submission(self):
         rid = self.turn(dict(mode='persistent')).json['runId']
         active = dict(id='resp_test', status='in_progress')
-        with patch.object(self.service, 'call_json', side_effect=[active, active, dict(active, status='cancelled')]) as api:
+        with patch.object(self.service, 'call_json', side_effect=[
+                dict(id='cntr_test'), active, active, dict(active, status='cancelled'), dict(data=[])]) as api:
             self.assertTrue(self.service.work_once())
             self.assertFalse(self.service.work_once())
             cancelled = self.client.post(f'/api/projects/{self.cid}/runs/{rid}/cancel', headers=self.a)
             self.assertEqual(cancelled.status_code, 200)
             self.assertTrue(self.service.work_once())
-        self.assertEqual(api.call_args.args[1:], ('POST', '/responses/resp_test/cancel'))
+        self.assertEqual([c.args[1:] for c in api.call_args_list], [
+            ('POST','/containers'), ('POST','/responses'), ('GET','/responses/resp_test'),
+            ('POST','/responses/resp_test/cancel'), ('GET','/containers/cntr_test/files')])
         self.assertEqual(self.service.snapshot(rid)['status'], 'cancelled')
 
     def test_persistent_polls_without_blocking_other_work_or_reposting(self):
