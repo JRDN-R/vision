@@ -387,6 +387,9 @@ async function ventureShowStorage() {
   const info = await ventureJSON('/venture/storage');
   if (epoch !== venture.epoch) return;
   $('ventureStoragePath').textContent = info.conversationsDirectory;
+  if (info.aiOutputDirectory) {
+   $('ventureStoragePath').append(document.createElement('br'), 'AI Output (Windows administrator access)', document.createElement('br'), info.aiOutputDirectory);
+  }
   $('ventureStorageDetails').hidden = false;
  } catch(error) { if (epoch === venture.epoch) $('ventureAvatarStatus').textContent = ventureError(error); }
 }

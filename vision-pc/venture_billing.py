@@ -112,10 +112,9 @@ def estimate(response: dict, requested_model: str, catalog: dict, now: float | N
         token_cost += Decimal(total_out)*Decimal(rates['output'])*out_factor
         token_cost *= Decimal(multiplier)
         # Prices are USD / million, so the result above already is micro-USD.
-        for deadline in (catalog.get('reviewAfter'), rates.get('reviewAfter')):
-            if deadline and now >= utc_seconds(deadline):
-                problems.append('Pricing needs review; update the FUPCJ Server price catalog.')
-                break
+        deadline = rates.get('reviewAfter') or catalog.get('reviewAfter')
+        if deadline and now >= utc_seconds(deadline):
+            problems.append('Pricing needs review; update the FUPCJ Server price catalog.')
     except (KeyError, ValueError, TypeError, InvalidOperation) as error:
         problems.append(str(error) if isinstance(error, ValueError) else 'Complete token usage was not returned.')
 
@@ -241,6 +240,9 @@ class Funding:
         if not row.get('venture_key_id'):
             return
         live = json.loads(row.get('venture_live_json') or '{}')
+        if live.get('responseId') and live['responseId'] != response.get('id'):
+            # A tool continuation has its own context and usage.
+            live = {}
         live.update(responseId=response.get('id'), model=response.get('model') or row['model'],
                     observedAt=time.time())
         if response.get('service_tier'):

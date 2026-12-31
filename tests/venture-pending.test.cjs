@@ -9,10 +9,13 @@ function fixture({persistentStorage=new Map()}={}){
  const c={console,Map,Set,FormData,Blob,URLSearchParams,crypto:require('node:crypto').webcrypto,
   $:element,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   localStorage:{getItem:k=>persistentStorage.get(k)??null,setItem:(k,v)=>persistentStorage.set(k,v),removeItem:k=>persistentStorage.delete(k)},
-  normalizeRunOptions:o=>o,ventureParameterProfile:()=>({tools:{},efforts:['auto']}),
+  normalizeRunOptions:o=>o,
   accountUpdateGate(){},openVisionConsole(){},consoleArtifactBlob(){},
   clearTimeout(){},setTimeout(){},matchMedia:()=>({matches:false})};
  vm.createContext(c);
+ vm.runInContext(fs.readFileSync('web/model-parameters.js','utf8').replace('/* VISION_PARAMETERS */ {}',fs.readFileSync('vision-pc/model-parameters.json','utf8')),c);
+ vm.runInContext(fs.readFileSync('web/venture-models.js','utf8'),c);
+ vm.runInContext(fs.readFileSync('web/venture-astra.js','utf8'),c);
  vm.runInContext(fs.readFileSync('web/venture-ultra.js','utf8'),c);
  const source=fs.readFileSync('web/venture.js','utf8');
  assert.ok(source.includes('ventureInstall();$(\'runProjectBtn\').onclick=openVisionConsole;'));

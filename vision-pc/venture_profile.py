@@ -74,8 +74,10 @@ class Profile:
 
         @self.v.app.get('/api/venture/storage')
         def venture_storage():
+            from venture_output import output_directory
             uid=self.v.account();root=self.v.user_root(uid)
             return jsonify(userDirectory=str(root),conversationsDirectory=str(root/'conversations'),
+                           aiOutputDirectory=str(output_directory(self.v.app.config['DATA_DIR'],uid)),
                            avatarPath=str(self.path(uid)),identityPath=str(root/'user.json'),
                            databasePath=str(self.v.app.config['DATABASE']),
                            dictationAudio='Temporary only; removed after transcription. Text is saved in a conversation only after Send.')

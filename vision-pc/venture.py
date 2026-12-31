@@ -21,11 +21,14 @@ import requests
 
 from flask import g, jsonify, request, send_file
 from venture_billing import Funding, key_id
+from venture_output import purge_output
 
-DEFAULT_SETTINGS = dict(model='gpt-5.6-terra', maxOutputTokens=16000, memoryEnabled=True,
+DEFAULT_SETTINGS = dict(model='gpt-6.3-astra', maxOutputTokens=16000, memoryEnabled=True,
                         runOptions=dict(mode='auto',effort='auto',verbosity='auto',webSearch=True,codeInterpreter=True))
 CONVERSATION_ID = re.compile(r'^[A-Za-z0-9_-]{16,120}$')
 MIB = 1024*1024
+# Up to 12 variable values of 500 characters each, even with escaped Unicode.
+SETTINGS_BODY_LIMIT = 80*1024
 UPLOAD_LIMIT = 128*MIB
 
 
@@ -357,6 +360,7 @@ class Venture:
     def purge_deleted(self,row):
         # Only fixed, validated conversation roots are removed; no browser paths.
         if not CONVERSATION_ID.fullmatch(row['id']):raise ValueError('Invalid conversation ID')
+        purge_output(self.app.config['DATA_DIR'],row['uid'],row['id'])
         roots=[self.user_root(row['uid'])/'conversations'/row['id'],self.app.config['DATA_DIR']/'projects'/row['id']]
         for path in roots:
             if path.is_symlink():path.unlink()
@@ -429,6 +433,9 @@ class Venture:
                 if [r['id'] for r in current]!=[r['id'] for r in rows] or any(r['status'] not in TERMINAL for r in current):
                     raise self.Error('The conversation changed. Reload before editing.',409)
                 for run in removed:
+                    try:purge_output(self.app.config['DATA_DIR'],uid,cid,run)
+                    except OSError:
+                        raise self.Error('Close any open AI Output files on the PC and try editing again.',409) from None
                     for table,column in [('venture_memory','run_id'),('venture_memory_indexed','run_id'),('run_events','run_id'),('run_artifacts','run_id'),('context_responses','run_id'),('context_uploads','run_id')]:
                         db.execute('DELETE FROM '+table+' WHERE '+column+'=?',(run['id'],))
                     db.execute('DELETE FROM project_runs WHERE id=?',(run['id'],))
@@ -447,7 +454,7 @@ class Venture:
         def venture_conversations():
             uid=self.account()
             if request.method=='POST':
-                request.max_content_length=16384
+                request.max_content_length=SETTINGS_BODY_LIMIT
                 body=request.get_json(silent=True) or {}
                 cid=body.get('id')
                 if not isinstance(cid,str) or not CONVERSATION_ID.fullmatch(cid):
@@ -503,7 +510,7 @@ class Venture:
             if request.method=='DELETE':return jsonify(self.delete(cid,uid))
             row=self.lookup(cid,uid)
             if request.method=='PATCH':
-                request.max_content_length=16384
+                request.max_content_length=SETTINGS_BODY_LIMIT
                 body=request.get_json(silent=True) or {}
                 fields={}
                 if set(body)-{'title','settings','revision'}:raise self.Error('Unknown conversation setting.')
@@ -566,7 +573,7 @@ class Venture:
         def venture_preferences():
             uid=self.account()
             if request.method=='PUT':
-                request.max_content_length=16384
+                request.max_content_length=SETTINGS_BODY_LIMIT
                 return jsonify(self.sessions.local.preferences.put(uid,request.get_json(silent=True)))
             return jsonify(self.sessions.local.preferences.get(uid))
 

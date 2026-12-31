@@ -29,11 +29,12 @@ function consoleInstallRunSettings(){
 }
 function consoleArtifactIndex(url,run){
  let name;try{name=decodeURIComponent(String(url).replace(/&amp;/g,'&').replace(/^sandbox:/i,'')).replace(/\\/g,'/').split('/').pop();}catch{return -1;}
- if(!name)return -1;const matches=run.artifacts.map((a,i)=>({a,i})).filter(({a})=>a.name.replace(/\\/g,'/').split('/').pop()===name||a.id===name||a.fileId===name);
+ if(!name)return -1;const matches=(run.artifacts||[]).map((a,i)=>({a,i})).filter(({a})=>a.name.replace(/\\/g,'/').split('/').pop()===name||a.id===name||a.fileId===name);
  return matches.length===1?matches[0].i:-1;
 }
 function consoleArtifactLink(label,url,run,index){
- const ai=consoleArtifactIndex(url,run),a=run.artifacts[ai];
+ const ai=consoleArtifactIndex(url,run),a=run.artifacts?.[ai];
+ if(a&&run.ventureId)return '<button type="button" class="console-artifact-link" data-v-action="download" data-file="'+ai+'" aria-label="Download '+escapeHTML(a.name)+'" '+(!a.ready?'disabled':'')+'>'+label+'</button>';
  return a?'<button type="button" class="console-artifact-link" data-console-action="preview" data-run="'+index+'" data-artifact="'+ai+'" '+(!a.ready?'disabled':'')+'>'+label+'</button>':label+' <small>(file not available in this response)</small>';
 }
 function consoleSourceLinks(run){

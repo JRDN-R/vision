@@ -22,7 +22,7 @@ function accountSignedIn(){return !!accountFirebase.currentUser;}function accoun
 function openAccountDialog(){}function openCloudSettings(){}function trialActive(){return false;}
 async function cloudFetch(path,opts={}){if(window.ventureHTTPToken){const headers=new Headers(opts.headers||{});headers.set('Authorization','Bearer '+window.ventureHTTPToken);return fetch('/api'+path,{...opts,headers});}const result=await window.ventureTestAPI(path,opts.method||'GET',typeof opts.body==='string'?opts.body:null);return new Response(result.body,{status:result.status,headers:{'Content-Type':result.type}});}
 '''
-code=setup+download+'\n'+plain_dictation+'\n'+read('web/console.js')+'\n'+read('web/run-tools.js')+'\n'+read('web/model-parameters.js').replace('/* VISION_PARAMETERS */ {}', read('vision-pc/model-parameters.json'))+'\n'+read('web/venture-controls.js')+'\n'+read('web/venture-models.js')+'\n'+read('web/venture-local.js')+'\n'+read('web/venture-ultra.js').replace("/* VISION_ULTRA_COFFEE_IMAGE */ './qwen-ultra-coffee.png'", json.dumps('data:image/png;base64,'+base64.b64encode((ROOT/'web/qwen-ultra-coffee.png').read_bytes()).decode()))+'\n'+read('web/venture-images.js')+'\n'+read('web/venture-funding.js')+'\n'+read('web/venture.js')+r'''
+code=setup+download+'\n'+plain_dictation+'\n'+read('web/console.js')+'\n'+read('web/run-tools.js')+'\n'+read('web/model-parameters.js').replace('/* VISION_PARAMETERS */ {}', read('vision-pc/model-parameters.json'))+'\n'+read('web/venture-controls.js')+'\n'+read('web/venture-models.js')+'\n'+read('web/venture-local.js')+'\n'+read('web/venture-ultra.js').replace("/* VISION_ULTRA_COFFEE_IMAGE */ './qwen-ultra-coffee.png'", json.dumps('data:image/png;base64,'+base64.b64encode((ROOT/'web/qwen-ultra-coffee.png').read_bytes()).decode()))+'\n'+read('web/venture-images.js')+'\n'+read('web/venture-funding.js')+'\n'+read('web/venture-astra.js')+'\n'+read('web/venture.js')+r'''
 window.testState=()=>({board:state.title,settings:venture.settings,current:venture.current?.id,pending:!!venture.pending});
 window.testSignOut=()=>accountGoogleSignOut();
 '''
@@ -104,7 +104,7 @@ def run():
                 p.locator('#ventureModel').click();p.wait_for_timeout(2200)
                 assert p.locator('#ventureSettings').is_visible(),'Settings closed while choosing a model'
                 assert p.locator('input#ventureModel').count()==0
-                assert p.evaluate('VENTURE_DEFAULTS.model')=='gpt-5.6-terra'
+                assert p.evaluate('VENTURE_DEFAULTS.model')=='gpt-6.3-astra'
                 assert p.evaluate('testState().settings.model')=='gpt-6-astra','Saved model choice was not retained'
                 assert p.locator('.venture-model-group').first.locator('.venture-model-name').all_inner_texts()==['Astra Pro','Astra','6.1 Sol','Sol','Terra','Luna']
                 assert p.locator('#ventureMaxTokens').get_attribute('type')=='range'
@@ -172,7 +172,10 @@ def run():
                 assert len(funding_posts)==2
                 p.locator('#ventureAccountClose').click()
                 # Original file link routes to the authorized retained server copy.
-                p.locator('.console-artifact-link').click();p.wait_for_timeout(100)
+                with p.expect_download() as inline:p.locator('.console-artifact-link').click()
+                assert inline.value.suggested_filename=='report.html'
+                assert b'Retained report' in inline.value.path().read_bytes()
+                p.locator('.venture-file-card [data-v-action="preview"]').click();p.wait_for_timeout(100)
                 assert p.frame_locator('#consolePreviewBody iframe').locator('h1').inner_text()=='Retained report'
                 assert p.locator('#consolePreviewBody iframe').get_attribute('sandbox')==''
                 assert not p.evaluate('!!window.hacked')

@@ -208,9 +208,9 @@ class ContextIntegration:
     def tools_supported(self, row):
         # Operator can turn off function retrieval for any provider/model. Unknown
         # models get server-managed prefetch and explicit coverage limitations.
-        # Checked 2026-10-08: https://developers.openai.com/api/docs/models/<exact-id>
+        # See https://developers.openai.com/api/docs/models/<exact-id>
         # Each listed model explicitly advertises Responses function calling.
-        supported = self.settings.get('supportedToolModels', ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-4.1', 'gpt-4o', 'o3'])
+        supported = self.settings.get('supportedToolModels', ['gpt-6.3-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-4.1', 'gpt-4o', 'o3'])
         return self.settings.get('responseTools', True) is not False and row['model'] in supported
 
     def prepare(self, row):

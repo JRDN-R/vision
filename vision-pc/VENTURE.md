@@ -65,20 +65,42 @@ creates a title of at most four words from the first answered exchange, and a
 small topic classifier selects its graphic. Neither calls an API or downloads
 model weights. Existing automatic titles are updated; manual titles are preserved.
 
-The header and responses show friendly model names and bundled Material Symbols.
-Astra and Astra Pro share the same API model with different modes; other models
-have a Pro switch. Sol is gold, Terra green, Luna pale white, and Astra has a slow
-blue/purple gradient with teal/red accents (static for reduced motion).
+**Astra 6.3** is the first featured choice when available. Its blue sparkle
+appears in the model list, header and responses. A saved account or conversation
+selection still takes precedence. The earlier Astra and Astra Pro share one API
+model with different reasoning modes. Only models that support Pro offer it.
 The selection-only dropdown groups featured models above the full account catalog
 from `GET /v1/models`, fetched server-side with the saved key and cached for five
 minutes per account/key. Models for separate APIs are listed but disabled. An
 unverified starter catalog remains available if discovery fails. Raw API IDs stay
-in saved request state. Settings also expose reasoning, verbosity, output-token
-limit, web search and code/files. Code Interpreter is on
-by default. Sliders use discrete API values. The popover closes after approximately
-two idle seconds but not while the model list is open, a field is focused, or a control is being dragged.
-Unsupported model/parameter combinations fail visibly, not with a silent downgrade.
-Settings are saved per conversation and snapshotted for every accepted request.
+in saved request state. Open settings from the model name. The panel stays open
+while you review your choices. Venture saves model profiles and records the
+settings used for each accepted request.
+
+### Astra 6.3 controls
+
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+supports up to 922,000 input tokens and 128,000 output tokens. The context
+meter uses the latest request's reported counts when available. It includes
+reasoning in the output total and counts each tool round separately.
+Venture starts with a 16,000-token output limit. The slider allows 512–128,000.
+
+- **Service tier** uses the API project's default, Standard or
+  [Fast](https://developers.openai.com/api/docs/guides/fast-mode).
+  Fast costs twice the Standard token rate.
+- **Reasoning mode** normally lets you select a fixed effort through Max.
+  [Persistent](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+  is a beta option for long tasks. It sets a 24-hour deadline, manages effort
+  automatically and may cost more. The processor polls in the background.
+  Your output limit still applies.
+- **Text format** offers text or a JSON object. **Verbosity** adjusts the
+  detail in the reply. **Reasoning summary** requests a [summary](https://developers.openai.com/api/docs/guides/reasoning)
+  when set to Auto. Venture displays it only if the service returns one.
+- **Prompt variables** save up to 12 names and values to your profile.
+  Type `{{project}}` in a message to insert the value named `project`.
+  Venture replaces matching names once, saves the resulting message in the
+  chat and reuses that message when you regenerate. Keep secrets out of
+  variables and prompts.
 
 Copy, retry, source links, registered file downloads, safe previews and high-level
 processing status appear with responses. Retry creates another retained response
@@ -326,6 +348,8 @@ With the standard installation, the data directory is:
 ```text
 C:\ProgramData\VisionPC\data\
   vision.sqlite3
+  AI Output\<account-key>\Chat-<chat-key>\<UTC date and time>-<run-key>\
+    <file-key>-<sanitized-name>
   users\<user-hash>\
     user.json
     profile\avatar.webp
@@ -342,9 +366,30 @@ can also be under `data\projects\<conversation-id>`. Dictation audio is temporar
 under `data\temporary\venture-dictation-*`, not retained in a chat as an audio file.
 A transcript becomes a saved chat message only after Send.
 
+### Optional AI Output copies
+
+With **Code & files** enabled, turn on **Save to PC** to put new generated
+files and explicitly cited deliverables in **AI Output**. Each response gets
+its own dated folder. The setting starts off. The processor creates the
+folder when it has a file to copy. Turning it off stops future copies.
+Editing a prompt removes copies for the discarded turns. Deleting a chat or
+account removes its copies. Move files you want to keep elsewhere first.
+
+On Windows the default folder is `C:\ProgramData\VisionPC\data\AI Output`.
+Use an administrator account on the processor to browse it. Account keys
+are the first 32 characters of the corresponding user hash. A separate
+copy leaves the original Venture download intact when a PC file is edited,
+moved or could not be copied.
+
+On a phone, sign in to the same Vision account, open the conversation and
+tap the file download button. The PC and its existing Vision connection
+must be online. This works with the setting on or off. Venture checks
+ownership for each download. No public file share or extra Tailscale route
+is needed.
+
 Account menu → **Where are my files saved?** asks the running server for the actual
-configured conversation directory for that user, so it remains correct when a
-custom data drive is configured. Its authenticated API also reports the database,
+configured conversation and AI Output directories for that user, so they remain
+correct when a custom data drive is configured. Its authenticated API also reports the database,
 identity and avatar paths. These paths are not exposed for other accounts. This
 repository update does not itself prove where a particular live installation is
 configured until that server returns the path.

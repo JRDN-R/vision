@@ -236,3 +236,60 @@ venture-loading-symbol svg{display:block;width:100%;height:100%}
    belongs to the board, even if its global layer has a higher z-index. */
 body:has(#visionVenture:not([hidden])) #queueIndicator,
 body:has(#visionVenture:not([hidden])) .queue-indicator { display: none !important; }
+
+/* Astra 6.3 uses the same animated badge across the picker, header and replies. */
+.model-astra-63{
+ --astra-wave:linear-gradient(110deg,#77a8ff 0%,#6dcfff 24%,#edfcff 34%,#7ccaff 42%,#8a9dff 65%,#62d7ff 88%,#77a8ff 100%);
+ color:#86cbff
+}
+.model-astra-63 .venture-model-symbol{filter:drop-shadow(0 0 5px #5abaff66)}
+.model-astra-63 .venture-model-name,.model-astra-63 .venture-model-symbol{animation-duration:7s}
+.venture-root .venture-settings.has-astra{width:390px;max-height:calc(100% - 86px);overscroll-behavior:contain;background:#1d241df7}
+.venture-settings.has-astra .venture-settings-top{position:sticky;top:-15px;z-index:2;background:#1d241d;padding:9px 0;margin:-9px 0}
+.venture-settings.has-astra:has(#ventureModelsPanel:not([hidden]))>:is(.venture-output,#ventureAstraPanel){display:none}
+.venture-settings.has-astra .venture-coming-soon{display:none}
+.venture-root .venture-settings.has-astra .venture-feature-grid label{font-size:11px;min-height:42px}
+.venture-root .venture-settings.has-astra .venture-feature-grid label:has(:checked){background:#293624;border-color:#6d8b57;color:#dfefcf}
+.venture-settings.has-astra .venture-dial-label,.venture-settings.has-astra .venture-dial-label output{font-size:12px}
+.venture-settings.has-astra input[type=range]{height:24px}
+.venture-output,#ventureUsage,#ventureAstraPanel details{border-top:1px solid #ffffff19;margin-top:10px;padding-top:9px}
+.venture-output small{color:#c1eba0;font-size:11px;margin-left:5px}
+.venture-root .venture-settings .venture-output label{margin:0;color:#e0ebdc;font-weight:550;min-height:31px}
+.venture-output label:has(:disabled){opacity:.65}
+.venture-output .venture-switch-track{flex:none}
+.venture-output p,#ventureAstraPanel p{color:#aabaac;margin:4px 0 0;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+#ventureUsage>div,#ventureAstraPanel summary,#ventureVariableList>div{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#ventureUsage>div{color:#d1e0cc;font-size:12px}
+#ventureUsage strong{color:#d6edff;font-weight:550;font-variant-numeric:tabular-nums}
+#ventureUsage progress{appearance:none;display:block;margin:8px 0 6px;width:100%;height:5px;border:0;border-radius:5px;overflow:hidden;accent-color:#82caff;background:#394639}
+#ventureUsage progress::-webkit-progress-bar{background:#394639}
+#ventureUsage progress::-webkit-progress-value{background:#82caff;border-radius:5px}
+#ventureAstraPanel details{padding-top:0}
+#ventureAstraPanel summary{min-height:41px;font-size:13px;font-weight:600;color:#e2edde;cursor:pointer;list-style:none}
+#ventureAstraPanel summary::-webkit-details-marker{display:none}
+#ventureAstraPanel summary:after{content:'';width:7px;height:7px;border:solid #b2c3ad;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 7px 4px auto}
+#ventureAstraPanel details[open]>summary:after{transform:rotate(225deg);margin-bottom:-3px}
+#ventureAstraPanel .v-astra-row{display:grid;grid-template-columns:1fr minmax(0,50%);align-items:center;gap:8px;min-height:44px;margin:0;color:#c5d3c4;font-size:12px}
+#ventureAstraPanel select,#ventureVariableEditor input,#ventureVariableEditor textarea{width:100%;min-width:0;margin:0;font-size:13px;min-height:37px;border:1px solid #475943;border-radius:9px;padding:6px 9px;color:#e4efdf;background:#141a14;color-scheme:dark}
+#ventureAstraPanel select:disabled{opacity:.55}
+#ventureAstraPanel #ventureAstraWarning,#ventureAstraPanel #ventureServerUpdate,#ventureVariableError:not(:empty){color:#eed199}
+#ventureVariables>p{margin:0 0 10px}
+#ventureVariables code{color:#c6e9ab}
+#ventureVariableList button,#ventureVariableAdd,#ventureVariableEditor button{font-size:12px;min-height:38px;border:1px solid #52684a;background:#243020;color:#d4ebc5;border-radius:10px;padding:5px 12px;margin:3px 0;overflow-wrap:anywhere}
+#ventureVariableList button:first-child{flex:1;text-align:left}
+#ventureVariableList button:last-child,#ventureVariableCancel{background:none;border-color:transparent}
+#ventureVariables #ventureVariableSave{background:var(--accent);color:#151b14}
+#ventureVariableEditor textarea{resize:vertical;display:block}
+#ventureVariableEditor :is(input,textarea){margin-top:5px;font-size:16px}
+#ventureAstraPanel :is(summary,button,select,textarea,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.venture-preparation p{overflow-wrap:anywhere;white-space:pre-wrap}
+@media(max-width:760px){
+ .venture-root .venture-settings.has-astra{max-height:calc(100% - 76px - env(safe-area-inset-bottom,0px))}
+ .venture-settings.has-astra .venture-settings-top{top:-13px}
+ #ventureAstraPanel .v-astra-row{grid-template-columns:1fr minmax(0,53%)}
+ #ventureAstraPanel select{padding:6px;font-size:16px}
+}
+@media(max-width:375px){
+ .venture-root .venture-settings.has-astra .venture-feature-grid label{font-size:10px}
+ #ventureAstraPanel select{font-size:14px}
+}

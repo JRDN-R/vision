@@ -26,7 +26,9 @@ TERMINAL = ('completed', 'incomplete', 'cancelled', 'error')
 ID = re.compile(r'^[A-Za-z0-9_-]{1,200}$')
 
 
-from model_parameters import output_limit as model_output_token_limit, validate_parameters
+from model_parameters import (ASTRA_63, ASTRA_OPTIONS, expand_message, output_limit as model_output_token_limit,
+                              validate_parameters, validate_variables)
+from venture_output import save_outputs
 
 
 class UpstreamFailure(Exception):
@@ -82,34 +84,64 @@ def normalize_run_options(raw):
         raw = {}
     if not isinstance(raw, dict):
         raise ValueError('Run settings must be an object.')
-    choices = {'mode': ('auto', 'standard', 'pro'),
+    choices = {'mode': ('auto', 'standard', 'pro', 'persistent'),
                'effort': ('auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
-               'verbosity': ('auto', 'low', 'medium', 'high')}
+               'verbosity': ('auto', 'low', 'medium', 'high'), **ASTRA_OPTIONS}
     result = {}
-    if set(raw) - (set(choices) | {'webSearch', 'codeInterpreter'}):
+    if set(raw) - (set(choices) | {'webSearch', 'codeInterpreter', 'saveToPC', 'variables'}):
         raise ValueError('Unknown Run setting. Update Vision and FUPCJ Server together.')
     for name, allowed in choices.items():
+        if name in ASTRA_OPTIONS and name not in raw:
+            continue  # Keep the original shape for existing clients and saved runs.
         value = raw.get(name, 'auto')
         if value not in allowed:
             raise ValueError('Invalid ' + name + ' setting.')
         result[name] = value
-    for name, default in (('webSearch', False), ('codeInterpreter', True)):
+    for name, default in (('webSearch', False), ('codeInterpreter', True), ('saveToPC', False)):
+        if name == 'saveToPC' and name not in raw:
+            continue
         value = raw.get(name, default)
         if not isinstance(value, bool):
             raise ValueError(name + ' must be on or off.')
         result[name] = value
+    if 'variables' in raw:
+        validate_variables(raw['variables'])
+        result['variables'] = raw['variables']
     return result
 
 
 def run_response_settings(payload, options):
     reasoning = dict(payload.get('reasoning', {}))
-    for name in ('mode', 'effort'):
-        if options[name] != 'auto':
-            reasoning[name] = options[name]
+    if payload['model'] == ASTRA_63:
+        if options.get('summary', 'auto') == 'off':
+            reasoning.pop('summary', None)
+        else:
+            reasoning['summary'] = 'auto'
+        if options.get('serviceTier', 'auto') != 'auto':
+            payload['service_tier'] = options['serviceTier']
+        if options.get('textFormat', 'auto') != 'auto':
+            payload.setdefault('text', {})['format'] = {'type': options['textFormat']}
+        if options.get('textFormat') == 'json_object':
+            # Responses JSON mode requires an explicit JSON instruction, even after a tool call.
+            directive = 'Return the final response as one valid JSON object without Markdown fences.'
+            if directive not in payload['instructions']:
+                payload['instructions'] = payload['instructions'].replace('Use readable Markdown.', '') + ' ' + directive
+    if options['mode'] == 'persistent':
+        # This opt-in beta has one supported deadline. Polling frees the single
+        # worker between checks instead of keeping its stream open for hours.
+        reasoning['experimental'] = {'persistent': {'deadline': '24h'}}
+        payload.setdefault('tools', []).append({'type': 'clock'})
+        payload['stream'] = False
+    else:
+        for name in ('mode', 'effort'):
+            if options[name] != 'auto':
+                reasoning[name] = options[name]
     if reasoning:
         payload['reasoning'] = reasoning
+    else:
+        payload.pop('reasoning', None)
     if options['verbosity'] != 'auto':
-        payload['text'] = {'verbosity': options['verbosity']}
+        payload.setdefault('text', {})['verbosity'] = options['verbosity']
     if options['webSearch']:
         payload.setdefault('tools', []).append({'type': 'web_search'})
         payload['include'] = ['web_search_call.action.sources']
@@ -117,6 +149,33 @@ def run_response_settings(payload, options):
             'Treat the supplied content as the exclusive factual source for the requested task; do not browse or invent unavailable facts.',
             'Use the supplied project as the task context. Web search is enabled; search when useful and cite external factual claims. Never invent unavailable facts.')
     return payload
+
+
+def response_details(row, response, options):
+    """Show the latest request's context footprint, never a sum of tool rounds."""
+    details = {}
+    if row['model'] == ASTRA_63 and options.get('summary', 'auto') == 'auto':
+        parts = [part['text'].strip()
+                 for item in response.get('output', []) if item.get('type') == 'reasoning'
+                 for part in item.get('summary') or []
+                 if part.get('type') == 'summary_text' and isinstance(part.get('text'), str)]
+        summary = '\n\n'.join(filter(None, parts))
+        if summary:
+            details['reasoningSummary'] = summary
+    usage = response.get('usage') or {}
+    if not usage and row['status'] in ACTIVE:
+        live = json.loads(row.get('venture_live_json') or '{}')
+        if live.get('responseId') == row.get('response_id') and not row.get('context_pending_parent'):
+            usage = live.get('usage') or {}
+            if not usage and live.get('inputSource') == 'provider-count':
+                usage = {'input_tokens': live.get('inputTokens')}
+    if isinstance(usage, dict):
+        counts = {'inputTokens': usage.get('input_tokens'), 'outputTokens': usage.get('output_tokens'),
+                  'reasoningTokens': (usage.get('output_tokens_details') or {}).get('reasoning_tokens')}
+        available = {key: value for key, value in counts.items() if type(value) is int and value >= 0}
+        if 'inputTokens' in available:
+            details['tokenUsage'] = available
+    return details
 
 
 class Sessions:
@@ -162,6 +221,10 @@ class Sessions:
                     uid TEXT PRIMARY KEY, openai_key_cipher BLOB NOT NULL,
                     updated_at REAL NOT NULL);
             ''')
+            # NULL = unrequested/pending, empty = copy failed, otherwise the
+            # relative AI Output folder. The private download path never changes.
+            if 'pc_folder' not in {r[1] for r in db.execute('PRAGMA table_info(run_artifacts)')}:
+                db.execute('ALTER TABLE run_artifacts ADD COLUMN pc_folder TEXT')
             columns = {r[1] for r in db.execute('PRAGMA table_info(project_runs)')}
             if 'run_options_json' not in columns:
                 db.execute("ALTER TABLE project_runs ADD COLUMN run_options_json TEXT NOT NULL DEFAULT '{}'")
@@ -233,9 +296,10 @@ class Sessions:
             files = db.execute('SELECT * FROM run_artifacts WHERE run_id=? ORDER BY rowid', (value['id'],)).fetchall()
         status = value['status']
         response = json.loads(value.get('response_json') or '{}')
+        options = normalize_run_options(json.loads(value.get('run_options_json') or '{}'))
         citations = [a for item in response.get('output', []) for c in item.get('content', []) for a in c.get('annotations', []) if a.get('type') == 'url_citation' and re.match(r'^https?://', str(a.get('url', '')))]
         return dict(provider=value.get('provider','openai'), localQueue=self.local.snapshot(value), boardContext=({k:v for k,v in json.loads(value.get('board_context_json') or '{}').items() if k!='owner'} or None), contextMetrics=json.loads(value.get('context_metrics_json') or 'null'), memoryEnabled=bool(value.get('venture_memory_enabled')),memorySources=self.venture.memory.visible_sources(value),preparationNotes=json.loads(value.get('venture_preparation_json') or '[]'), retryOf=value.get('venture_retry_of'),
-                    runOptions=normalize_run_options(json.loads(value.get('run_options_json') or '{}')), maxOutputTokens=value['max_tokens'],
+                    runOptions=options, maxOutputTokens=value['max_tokens'], **response_details(value, response, options),
                     citations=[dict(url=a['url'], title=str(a.get('title') or a['url'])[:300]) for a in citations[:100]],runId=value['id'], projectId=value['project_id'], clientRequestId=value['client_id'],
                     status=status if status in TERMINAL or status == 'queued' else 'in_progress', phase=value['phase'],
                     text=value['text'], message=value['message'], model=value['model'], projectPrompt=value['project_prompt'],
@@ -245,7 +309,9 @@ class Sessions:
                     localVisualEvidence=json.loads(value.get('local_visual_json') or '[]'),
                     attachments=[{k: v[k] for k in ('name', 'mime', 'size')} for v in json.loads(value['inputs_json'])],
                     artifacts=[dict(id=f['id'], name=f['name'], mime=f['mime'], size=f['size'],
-                                    ready=bool(f['path']), error=f['error']) for f in files])
+                                    ready=bool(f['path']), error=f['error'],
+                                    **({'savedToPC': bool(f['pc_folder'])} if f['pc_folder'] is not None else {}),
+                                    **({'pcFolder': f['pc_folder']} if f['pc_folder'] else {})) for f in files])
 
     def update(self, run_id, **fields):
         # Serialize terminal accounting/mirroring with deletion. Never recreate
@@ -387,7 +453,7 @@ class Sessions:
                 with self.db() as db:
                     rows = db.execute('SELECT * FROM project_runs WHERE project_id=? ORDER BY created_at,id', (project_id,)).fetchall()
                 return jsonify(runs=[self.snapshot(dict(r)) for r in rows])
-            from venture import UPLOAD_LIMIT as VENTURE_UPLOAD_LIMIT, disk_name
+            from venture import DEFAULT_SETTINGS, UPLOAD_LIMIT as VENTURE_UPLOAD_LIMIT, disk_name
             venture = self.venture.ensure(project_id)
             upload_limit = VENTURE_UPLOAD_LIMIT if venture else UPLOAD_LIMIT
             request.max_content_length = upload_limit + (1024*1024 if venture else 0)
@@ -422,13 +488,15 @@ class Sessions:
                 cipher = None if local else protect_secret(key)
             except Exception:
                 raise self.Error('FUPCJ Server could not protect the API key. Restart the installed Windows processor and try again.', 503)
-            model = options.get('model') or 'gpt-6-astra'
+            model = options.get('model') or (DEFAULT_SETTINGS['model'] if venture and venture['native'] else 'gpt-6-astra')
             if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', model):
                 raise self.Error('Choose a valid model.')
             try:
                 run_options = normalize_run_options(options.get('runOptions'))
             except ValueError as error:
                 raise self.Error(str(error))
+            if run_options.get('saveToPC') and (local or not venture or g.auth_kind != 'firebase-google'):
+                raise self.Error('AI Output requires a signed-in Venture account and a hosted model.')
             if local:
                 run_options = dict(mode='auto', effort='auto', verbosity='auto', webSearch=False, codeInterpreter=False)
             if ((model.startswith('gpt-6-astra') and run_options['effort'] in ('none', 'minimal')) or
@@ -437,12 +505,22 @@ class Sessions:
             memory_enabled=options.get('memoryEnabled',False)
             if not isinstance(memory_enabled,bool) or (memory_enabled and (not venture or g.auth_kind!='firebase-google')):
                 raise self.Error('Past-conversation memory requires an authenticated Venture account.')
-            message = str(options.get('message') or '')[:50000]
+            message = str(options.get('message') or '')
+            if len(message) > 50000:
+                raise self.Error('Shorten your prompt to 50,000 characters.')
             try:
                 limit = int(options.get('maxOutputTokens', self.local.max_output if local else 16000))
-                validate_parameters(model, run_options, limit)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 raise self.Error('Choose a valid output length.')
+            try:
+                validate_parameters(model, run_options, limit)
+                # Variables belong to the saved profile. Only the substituted prompt
+                # belongs to the chat. A Regenerate request already has that prompt.
+                variables = run_options.pop('variables', {})
+                if variables and not options.get('retryOf'):
+                    message = expand_message(message, variables)
+            except ValueError as error:
+                raise self.Error(str(error))
             previous = options.get('previousRunId') or None
             if previous:
                 prior = self.row(previous, project_id)
@@ -572,7 +650,7 @@ class Sessions:
                 if value['status'] == 'queued':
                     self.update(run_id, cancel_requested=1, status='cancelled', phase='Cancelled', key_cipher=None)
                 else:
-                    self.update(run_id, cancel_requested=1, phase='Stopping')
+                    self.update(run_id, cancel_requested=1, phase='Stopping', next_attempt=0)
                 self.wake.set()
             return jsonify(self.snapshot(run_id))
 
@@ -584,7 +662,10 @@ class Sessions:
                 file = db.execute('SELECT * FROM run_artifacts WHERE id=? AND run_id=?', (artifact_id, run_id)).fetchone()
             if not file or not file['path'] or not Path(file['path']).is_file():
                 raise self.Error('This file is not available on FUPCJ Server.', 404)
-            return send_file(file['path'], as_attachment=True, download_name=file['name'], mimetype=file['mime'], max_age=0)
+            response = send_file(file['path'], as_attachment=True, download_name=file['name'], mimetype=file['mime'], max_age=0)
+            response.headers['Cache-Control'] = 'private, no-store'
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+            return response
 
     def call(self, key, method, path, **kwargs):
         try:
@@ -841,6 +922,7 @@ class Sessions:
                         cid, fid = annotation.get('container_id', ''), annotation.get('file_id', '')
                         if ID.fullmatch(cid) and ID.fullmatch(fid):
                             candidates[(cid, fid)] = safe_name(annotation.get('filename') or fid)
+        cited = set(candidates)
         # Retain other generated files as well as files cited in the final answer.
         if row['container_id']:
             try:
@@ -856,6 +938,7 @@ class Sessions:
                     params['after'] = last
             except UpstreamFailure:
                 pass  # citations still provide the final deliverables
+        cited_names = {candidates[item] for item in cited}
         for (cid, fid), name in candidates.items():
             with self.db() as db:
                 old = db.execute('SELECT * FROM run_artifacts WHERE run_id=? AND container_id=? AND file_id=?', (row['id'], cid, fid)).fetchone()
@@ -863,11 +946,17 @@ class Sessions:
                     continue
                 aid = old['id'] if old else secrets.token_hex(16)
                 mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
-                db.execute('INSERT OR IGNORE INTO run_artifacts(id,run_id,container_id,file_id,name,mime) VALUES(?,?,?,?,?,?)', (aid, row['id'], cid, fid, name, mime))
                 cached = db.execute('''SELECT a.path,a.size FROM run_artifacts a JOIN project_runs r ON r.id=a.run_id
                     WHERE r.project_id=? AND a.container_id=? AND a.file_id=? AND a.path IS NOT NULL LIMIT 1''',
                     (row['project_id'], cid, fid)).fetchone()
-                if cached and Path(cached['path']).is_file():
+                reusable = cached and Path(cached['path']).is_file()
+                # A reused container can list last turn's report under the same
+                # name as this turn's citation. Keep that copy on its own turn
+                # so the new inline download resolves to exactly one file.
+                if reusable and not old and (cid, fid) not in cited and name in cited_names:
+                    continue
+                db.execute('INSERT OR IGNORE INTO run_artifacts(id,run_id,container_id,file_id,name,mime) VALUES(?,?,?,?,?,?)', (aid, row['id'], cid, fid, name, mime))
+                if reusable:
                     db.execute('UPDATE run_artifacts SET path=?,size=?,error=NULL WHERE id=?', (cached['path'], cached['size'], aid))
                     continue
             path = self.venture.artifact_path(row, aid, name)
@@ -896,6 +985,13 @@ class Sessions:
             finally:
                 temporary.unlink(missing_ok=True)
             self.update(row['id'])
+        save_outputs(self.venture, row, cited)
+
+    def submit_response(self, run_id, key, payload):
+        if payload.get('stream', True):
+            self.consume(run_id, self.call(key, 'POST', '/responses', json=payload, stream=True))
+        else:
+            self.absorb_response(run_id, self.call_json(key, 'POST', '/responses', json=payload))
 
     def work_once(self):
         with self.worker_lock:
@@ -910,6 +1006,8 @@ class Sessions:
         if row.get('provider') == 'local_llama_cpp':
             return self.local.work_once(row)
         run_id, key = row['id'], ''
+        polling = row['model'] == ASTRA_63 and json.loads(row.get('run_options_json') or '{}').get('mode') == 'persistent'
+        submitted = False
         trial = self.app.config.get('TRIALS')
         if trial and trial.expired(row['project_id']):
             row['cancel_requested'] = 1
@@ -943,18 +1041,18 @@ class Sessions:
                     return True
                 # Persist before POST; a crash here must never blindly create a second paid run.
                 self.update(run_id, status='submitting', phase='Starting response')
-                stream = self.call(key, 'POST', '/responses', json=payload, stream=True)
-                self.consume(run_id, stream)
+                self.submit_response(run_id, key, payload)
+                submitted = True
             row = self.row(run_id)
             if row['status'] not in TERMINAL and not row['response_id']:
                 self.update(run_id, status='error', phase='Check interrupted submission', key_cipher=None,
                             error='OpenAI did not return a saved response ID. Check your OpenAI usage before starting another run; this request will not be submitted again automatically.')
                 return True
-            if row['response_id'] and row['status'] != 'saving':
+            if row['response_id'] and row['status'] != 'saving' and not (polling and submitted):
                 response = self.call_json(key, 'GET', '/responses/'+row['response_id'])
                 self.absorb_response(run_id, response, replace_text=response.get('status') not in ('queued', 'in_progress'))
                 row = self.row(run_id)
-                if row['status'] == 'in_progress' and not row['cancel_requested']:
+                if not polling and row['status'] == 'in_progress' and not row['cancel_requested']:
                     params = {'stream': 'true'}
                     if row['upstream_sequence'] >= 0:
                         params['starting_after'] = row['upstream_sequence']
@@ -983,8 +1081,7 @@ class Sessions:
                     self.update(run_id, status='submitting', phase='Retrieving additional board evidence',
                                 context_round=row['context_round']+1, context_pending_parent=row['response_id'],
                                 upstream_sequence=-1, response_json=None, text='')
-                    stream=self.call(key, 'POST', '/responses', json=followup, stream=True)
-                    self.consume(run_id, stream)
+                    self.submit_response(run_id, key, followup)
                     current=self.row(run_id)
                     if current.get('context_pending_parent'):
                         self.update(run_id,status='error',phase='Check interrupted context continuation',key_cipher=None,
@@ -1000,7 +1097,7 @@ class Sessions:
                 self.update(run_id, status=status, phase={'completed': 'Complete', 'cancelled': 'Cancelled', 'incomplete': 'Response incomplete'}.get(status, 'Stopped'),
                             error=str(error).replace(key, '[redacted]')[:700] if error else None, key_cipher=None)
             else:
-                self.update(run_id, next_attempt=time.time()+2)
+                self.update(run_id, next_attempt=0 if row['cancel_requested'] else time.time()+(10 if polling else 2))
         except UpstreamFailure as error:
             row = self.row(run_id)
             message = str(error).replace(key, '[redacted]') if key else str(error)

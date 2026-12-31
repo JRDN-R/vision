@@ -1,8 +1,8 @@
 {
-  "title": "Faster iPhone workspaces and Account Upgrades",
+  "title": "Astra 6.3 in Venture",
   "items": [
-    "The updated iPhone app saves its app files for faster reopening, checks for updates, and keeps Vision, Venture and Vortex ready when you switch between them.",
-    "Request an Account Upgrade from the menu. Admin approval enables Gemini transcription, Luna screenshot descriptions and Luna project titles. Your transcription and description choices apply across all projects.",
-    "The title bar stays visible. Compact menus keep app shortcuts together at the bottom, and conversation history uses pages instead of scrolling."
+    "Astra 6.3 leads the model list. Venture keeps your saved model until you choose another one.",
+    "Tap the model name to set reasoning, verbosity, service tier, response format and prompt variables. Check token usage for the latest request when available.",
+    "Turn on Save to PC to organize copies in AI Output by chat. Tap a generated download link on your phone while signed in to Venture."
   ]
 }

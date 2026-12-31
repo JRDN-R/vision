@@ -306,6 +306,8 @@ class AccountAdministration:
         reject_link(owned_root)
         reject_link(owned_root / owner_key(uid))
         remove_owned(owned_root / owner_key(uid))
+        from venture_output import purge_output
+        purge_output(base, uid)
         remove_owned(self.sessions.venture.user_root(uid))
         audit = self.app.config.get('AUDIT_LOGS')
         if audit:

@@ -4,16 +4,18 @@ function ventureParameterProfile(model=venture.settings.model){return VENTURE_PA
 function ventureParameterLimit(model){return ventureParameterProfile(model)?.maxOutput||(/^(?:gpt-6(?:[.-]|$)|gpt-5\.6(?:[.-]|$))/.test(String(model||''))?128000:64000);}
 function ventureNormalizeParameterChoice(){
  const p=ventureParameterProfile(),o=venture.settings.runOptions;
- if(!p?.pro)o.mode='auto';
+ if(!p?.pro&&!p?.modes?.includes(o.mode))o.mode='auto';
  if(!(p?.efforts||['auto']).includes(o.effort))o.effort='auto';
  if(!p?.verbosity)o.verbosity='auto';
 }
 function venturePaintParameterDetails(){
  const p=ventureParameterProfile();
  const showDial=(id,show)=>{const input=$(id);for(const element of [document.querySelector('label[for="'+id+'"]'),input,input?.nextElementSibling])if(element)element.hidden=!show;};
- showDial('ventureEffort',!!p&&p.efforts.length>1);
- showDial('ventureVerbosity',!!p?.verbosity);
- let note=$('ventureParameterDetails');if(!note){note=document.createElement('p');note.id='ventureParameterDetails';note.className='venture-fine-print';$('ventureMaxTokens').after(note);}
+ const advanced=!!p?.serviceTiers&&venture.advanced;
+ showDial('ventureEffort',!advanced&&!!p&&p.efforts.length>1);
+ showDial('ventureVerbosity',!advanced&&!!p?.verbosity);
+ let note=$('ventureParameterDetails');if(!note){note=document.createElement('p');note.id='ventureParameterDetails';note.className='venture-fine-print';$('ventureMaxTokens').nextElementSibling.after(note);}
+ note.hidden=!!p?.serviceTiers;if(note.hidden)return;
  if(venture.settings.model==='qwen-ultra-local'){
   const selected=venture.settings.qwenUltra?.contextTokens;
   const verified=Number(ventureUltraCapability()?.contextTokens)||8192;

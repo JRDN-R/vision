@@ -132,7 +132,15 @@ class LivePriceTests(unittest.TestCase):
 
     def price(self,model,tokens=1000,tier='default'):
         return estimate(dict(model=model,service_tier=tier,usage=dict(input_tokens=tokens,output_tokens=100,
-                        input_tokens_details=dict(cached_tokens=0,cache_write_tokens=0))),model,self.catalog)
+                        input_tokens_details=dict(cached_tokens=0,cache_write_tokens=0))),model,self.catalog,now=1791320000)
+
+    def test_astra_63_pricing(self):
+        model = 'gpt-6.3-astra'
+        self.assertEqual(self.price(model)['micro'], 12000)
+        self.assertEqual(self.price(model, 272000)['micro'], 2180000)
+        self.assertEqual(self.price(model, 272001)['micro'], 4358016)
+        self.assertEqual(self.price(model, tier='fast')['micro'], 24000)
+        self.assertTrue(self.price(model, tier='flex')['problems'])
 
     def test_all_curated_models_have_rates(self):
         curated=json.loads(Path(__file__).with_name('model-parameters.json').read_text())

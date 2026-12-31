@@ -1,10 +1,11 @@
 {
   "schema": "vision-venture-pricing-v1",
-  "version": "2026-10-10",
+  "version": "2026-12-31-astra",
   "verifiedAt": "2026-10-10T15:00:00Z",
   "reviewAfter": "2026-11-10T00:00:00Z",
   "sources": [
     "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
     "https://developers.openai.com/api/docs/models/gpt-6-astra",
     "https://developers.openai.com/api/docs/guides/prompt-caching",
     "https://developers.openai.com/api/docs/guides/reasoning",
@@ -21,6 +22,22 @@
   "currency": "USD",
   "perMillionTokens": true,
   "models": {
+    "gpt-6.3-astra": {
+      "verifiedAt": "2026-12-31T00:00:00Z",
+      "reviewAfter": "2027-01-31T00:00:00Z",
+      "input": "8",
+      "cached": "0.40",
+      "write": "10",
+      "output": "40",
+      "longThreshold": 272000,
+      "longInputFactor": "2",
+      "longOutputFactor": "1.5",
+      "tierMultipliers": {
+        "default": "1",
+        "standard": "1",
+        "fast": "2"
+      }
+    },
     "gpt-6-astra": {
       "input": "10",
       "cached": "1",
