@@ -1,11 +1,11 @@
 {
-  "version": "1.1.1.1",
-  "sha256": "6a9207628484931dba47ad9241fc35c61b45d222515393342f85176d68ed774b",
-  "size": 20930444,
+  "version": "1.1.1.2",
+  "sha256": "24dd7806daba85fe228724fe41f1f67a1b7577606d892f1527259cbd7a639be5",
+  "size": 20930460,
   "file": "Vision.html",
-  "sourceCommit": "f970aa1b2e0b59b9451d00a1787e17d7b0d3ac27",
-  "builtAt": "2026-12-31T17:38:13.097037+00:00",
-  "runId": "53009676566",
-  "portableArtifactId": "18346524832",
-  "sourceArtifactId": "18347522862"
+  "sourceCommit": "fd595ae895d37fa273a90079a98b545d3f28fbbe",
+  "builtAt": "2026-12-31T17:41:32.383942+00:00",
+  "runId": "53010167254",
+  "portableArtifactId": "18348241880",
+  "sourceArtifactId": "18347244031"
 }
