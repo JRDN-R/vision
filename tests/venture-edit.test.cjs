@@ -17,6 +17,7 @@ function fixture({persistentStorage=new Map()}={}){
  vm.runInContext(fs.readFileSync('web/venture-models.js','utf8'),c);
  vm.runInContext(fs.readFileSync('web/venture-astra.js','utf8'),c);
  vm.runInContext(fs.readFileSync('web/venture-ultra.js','utf8'),c);
+ vm.runInContext(fs.readFileSync('web/venture-uploads.js','utf8'),c);
  const source=fs.readFileSync('web/venture.js','utf8');
  assert.ok(source.includes('ventureInstall();$(\'runProjectBtn\').onclick=openVisionConsole;'));
  vm.runInContext(source.replace("ventureInstall();$('runProjectBtn').onclick=openVisionConsole;",'')+'\nglobalThis.state=venture;',c);

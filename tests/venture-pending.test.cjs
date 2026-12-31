@@ -6,7 +6,7 @@ const test=require('node:test');
 function fixture({persistentStorage=new Map()}={}){
  const storage=new Map(),elements=new Map();
  const element=id=>{if(!elements.has(id))elements.set(id,{value:'',hidden:true,disabled:false,textContent:'',innerHTML:'',classList:{toggle(){}},parentElement:{classList:{toggle(){}}},replaceChildren(){},focus(){}});return elements.get(id);};
- const c={console,Map,Set,FormData,Blob,URLSearchParams,crypto:require('node:crypto').webcrypto,
+ const c={console,Map,Set,FormData,Blob,URLSearchParams,AbortController,DOMException,crypto:require('node:crypto').webcrypto,
   $:element,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   localStorage:{getItem:k=>persistentStorage.get(k)??null,setItem:(k,v)=>persistentStorage.set(k,v),removeItem:k=>persistentStorage.delete(k)},
   normalizeRunOptions:o=>o,
@@ -17,6 +17,7 @@ function fixture({persistentStorage=new Map()}={}){
  vm.runInContext(fs.readFileSync('web/venture-models.js','utf8'),c);
  vm.runInContext(fs.readFileSync('web/venture-astra.js','utf8'),c);
  vm.runInContext(fs.readFileSync('web/venture-ultra.js','utf8'),c);
+ vm.runInContext(fs.readFileSync('web/venture-uploads.js','utf8'),c);
  const source=fs.readFileSync('web/venture.js','utf8');
  assert.ok(source.includes('ventureInstall();$(\'runProjectBtn\').onclick=openVisionConsole;'));
  vm.runInContext(source.replace("ventureInstall();$('runProjectBtn').onclick=openVisionConsole;",'')+'\nglobalThis.state=venture;',c);
@@ -80,6 +81,47 @@ test('an active upload cannot switch conversations or change attachments',async(
  c.ventureJSON=async()=>{throw Error('Should not check during upload');};
  await c.ventureCheckPending();await c.ventureNew();c.ventureAddFiles([{name:'new.png',size:5}]);
  assert.equal(c.state.current.id,'old-conversation');assert.ok(c.state.pending);assert.equal(c.state.files.length,0);
+});
+
+test('a paused transfer retains files until cancelled and has no queued request to restore',async()=>{
+ const c=fixture(),file=Object.assign(new Blob(['source']),{name:'project.zip'});
+ c.state.transferSupported=true;c.state.files=[file];c.element('ventureMessage').value='Please review';
+ c.state.pending=c.venturePrepareSubmission(c.state.current.id,{clientRequestId:'one'},[file]);
+ c.ventureFetch=async()=>{throw Error('Offline');};
+ const deletes=[];c.ventureJSON=async(path,method)=>deletes.push([method,path]);
+ await c.venturePostPending();
+ assert.equal(c.element('ventureCheck').textContent,'Resume upload');
+ assert.equal(c.ventureRecall('pending-old-conversation'),null);
+ await c.ventureNew();await c.ventureSelect('another-chat');
+ assert.equal(c.state.current.id,'old-conversation');
+ assert.equal(c.state.pending.form.files[0],file);
+ c.ventureCancelTransfer();
+ assert.equal(c.state.pending,null);
+ assert.equal(c.state.files[0],file);
+ assert.equal(c.element('ventureMessage').value,'Please review');
+ assert.equal(c.element('ventureMessage').readOnly,false);
+ assert.equal(c.element('ventureSend').disabled,false);
+ assert.deepEqual(deletes,[['DELETE','/venture/conversations/old-conversation/transfers/one']]);
+});
+
+test('a lost final receipt retries the same JSON without changing settings or duplicating a run',async()=>{
+ const c=fixture(),sends=[],options={clientRequestId:'same',runOptions:{codeInterpreter:true}};
+ c.state.transferSupported=true;
+ c.state.pending=c.venturePrepareSubmission(c.state.current.id,options,[]);
+ options.runOptions.codeInterpreter=false;
+ c.ventureJSON=async(path,method,body)=>{
+  sends.push([path,method,body.clientRequestId,body.runOptions.codeInterpreter]);
+  if(sends.length===1)throw Error('No receipt');
+  return {clientRequestId:'same',runId:'accepted',status:'queued'};
+ };
+ c.ventureLoadHistory=()=>{};c.ventureLoadingLabels=()=>['Waiting for the PC'];
+ await c.venturePostPending();
+ assert.equal(c.ventureRecall('pending-old-conversation').clientRequestId,'same');
+ assert.equal(c.element('ventureCheck').textContent,'Retry same submission');
+ await c.ventureCheckPending();
+ assert.deepEqual(sends,Array(2).fill(['/projects/old-conversation/runs','POST','same',true]));
+ assert.equal(c.state.pending,null);
+ assert.equal(c.state.runs.length,1);
 });
 
 test('closing the browser restores the selected server job and reconciles its request ID',async()=>{

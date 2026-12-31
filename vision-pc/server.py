@@ -219,6 +219,8 @@ def http_error(error):
                    else 'Slide image exceeds 10 MB.' if request.path.startswith('/api/title-eyes/')
                    else 'Dictation recording exceeds 12 MB.' if request.path.startswith('/api/venture/dictation')
                    else 'Profile image exceeds 6 MB.' if request.path=='/api/venture/profile'
+                   else 'Upload chunk too large. Resume this upload in Venture.' if '/transfers/' in request.path
+                   else 'The message exceeds the Venture limit. Use up to 128 MB of attachments.' if getattr(g,'venture_run',False)
                    else 'Document uploads exceed 50 MB.' if '/documents' in request.path
                    else 'Video uploads exceed 5 GB. Choose a smaller video.' if '/media' in request.path
                    else 'Server transcription audio uploads exceed 100 MB.' if '/transcriptions' in request.path
@@ -414,7 +416,7 @@ def health():
                    intelligentContext=sessions.context.capability(),
                    vortex=vortex.capability(),
                    churchAdmins={'enabled': church_admin.settings.get('enabled') is True, 'version': '1.0.0', 'nativeMcpReady': bool(church_mcp.catalog), 'credentialsSaved': (church_admin.directory/'pco-credentials.dpapi').is_file()},
-                   capabilities={'projectAutoNamingV1': True, 'frameCollectionsV1': True, 'intelligentContextV1': bool(sessions.context.engine), 'ventureV2': True, 'ventureAstraV1': True, 'ventureV1': True, 'ventureMaxUploadBytes': 128*1024*1024, 'runParametersV1': True, 'persistentProjects': True, 'persistentRuns': True, 'projectRevision': True, 'accountProjects': bool(app.config.get('FIREBASE_IDENTITY')), 'localTranscription': local['ready'], 'geminiTranscription': True, 'soundEvents': sounds['ready'], 'uploadedMedia': video['ready'], 'documentProcessing': document['ready'], 'temporarySessions': trials.enabled()})
+                   capabilities={'projectAutoNamingV1': True, 'frameCollectionsV1': True, 'intelligentContextV1': bool(sessions.context.engine), 'ventureV2': True, 'ventureAstraV1': True, 'ventureUploadsV1': True, 'ventureV1': True, 'ventureMaxUploadBytes': 128*1024*1024, 'runParametersV1': True, 'persistentProjects': True, 'persistentRuns': True, 'projectRevision': True, 'accountProjects': bool(app.config.get('FIREBASE_IDENTITY')), 'localTranscription': local['ready'], 'geminiTranscription': True, 'soundEvents': sounds['ready'], 'uploadedMedia': video['ready'], 'documentProcessing': document['ready'], 'temporarySessions': trials.enabled()})
 
 
 def get_job(job_id):
@@ -530,6 +532,7 @@ def prune_expired():
             db.execute('UPDATE jobs SET result_path=NULL WHERE id=?', (row['id'],))
         db.execute('DELETE FROM responses WHERE expires_at<?', (time.time(),))
         sessions.venture.dictation.prune(db)
+    sessions.venture.uploads.prune()
 
 
 def process_next_job():

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import zipfile
+import zlib
 
 from media import MEDIA_LOCK, snapshot_interval, timestamp
 from venture import atomic_json, disk_name
@@ -31,6 +32,10 @@ MEDIA = set('.mp4 .mov .m4v .mkv .avi .webm .mpeg .mpg .mp3 .wav .m4a .ogg .flac
 DOCUMENT = set('.pdf .docx .pptx .xlsx .xlsm .xls .doc .ppt .rtf .odt .ods .odp .epub .eml .msg .zip'.split())
 MAX_TEXT=2_000_000
 MAX_RESULT=24*1024*1024
+ZIP_TEXT = TEXT | set('.swift .m .mm .metal .hpp .cc .cxx .cu .kt .kts .rs .rb .php .mjs .cjs .vue .dart .gradle .pbxproj .xcodeproj .xcconfig .plist .cmake .r .lua .jsonl .ipynb'.split())
+ZIP_FILENAMES = {'makefile', 'dockerfile', 'readme', 'license', 'podfile', 'gemfile'}
+ZIP_PREVIEW_COUNT = 150
+ZIP_PREVIEW_BYTES = 64 * 1024
 
 
 def checksum(path: Path) -> str:
@@ -40,17 +45,76 @@ def checksum(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _zip_members(archive):
+    files = archive.infolist()
+    if len(files) > 2000 or sum(f.file_size for f in files) > 256*1024*1024:
+        raise ValueError('Archive exceeds 2,000 entries or 256 MB expanded. Split it before sending.')
+    for item in files:
+        name = item.filename.replace('\\', '/')
+        if item.flag_bits & 1:
+            raise ValueError('This ZIP is encrypted. Upload a copy without a password.')
+        if (not name or '\0' in item.orig_filename or name.startswith('/') or ':' in name or
+                '..' in PurePosixPath(name).parts or (item.external_attr >> 16) & 0o170000 == 0o120000):
+            raise ValueError('This ZIP contains unsafe paths or links. Repack it with ordinary files and relative paths.')
+        if item.file_size > max(1024*1024, item.compress_size*200):
+            raise ValueError('This ZIP exceeds the safe expansion ratio. Repack it with less compression.')
+    return files
+
+
 def check_zip(path: Path):
-    """Validate even when local document tools are absent. No extraction on the host."""
+    """Check the central directory before a run is accepted, without unpacking."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            _zip_members(archive)
+    except (zipfile.BadZipFile, EOFError, OSError, UnicodeError, NotImplementedError):
+        raise ValueError('This ZIP could not be opened. Recreate the archive and attach it again.') from None
+
+
+def zip_preview(path, name):
+    """Generate searchable text in memory. No member path becomes a host path."""
+    snippets = []
+    inventory = []
+    warnings = []
+    documents = False
+    truncated = False
+    remaining = MAX_TEXT
     with zipfile.ZipFile(path) as archive:
-        files=archive.infolist()
-        if len(files)>2000 or sum(f.file_size for f in files)>256*1024*1024:
-            raise ValueError('Archive exceeds 2,000 entries or 256 MB expanded. Split it before sending.')
-        for item in files:
-            name=item.filename.replace('\\','/')
-            if (name.startswith('/') or ':' in name or '..' in PurePosixPath(name).parts or item.flag_bits&1 or
-                (item.external_attr>>16)&0o170000==0o120000 or item.file_size>max(1024*1024,item.compress_size*200)):
-                raise ValueError('Archive is encrypted, contains unsafe paths, or has an excessive expansion ratio.')
+        members = [item for item in _zip_members(archive) if not item.is_dir()]
+        for item in members:
+            filename = item.filename.replace('\\', '/')
+            entry = PurePosixPath(filename)
+            label = json.dumps(filename[:240], ensure_ascii=False)
+            inventory.append(f'{item.file_size} bytes  {label}')
+            if len(filename) > 240:
+                truncated = True
+            if '__MACOSX' in entry.parts or entry.name.startswith('._'):
+                continue
+            suffix = entry.suffix.lower()
+            if suffix not in ZIP_TEXT and entry.name.lower() not in ZIP_FILENAMES:
+                documents |= suffix in DOCUMENT | IMAGE
+                continue
+            if len(snippets) >= ZIP_PREVIEW_COUNT or remaining <= 0:
+                truncated = True
+                continue
+            limit = min(remaining, ZIP_PREVIEW_BYTES)
+            try:
+                with archive.open(item) as stream:
+                    data = stream.read(limit)
+            except (zipfile.BadZipFile, RuntimeError, EOFError, OSError, zlib.error):
+                raise ValueError('A ZIP entry could not be read. Repack the original files as a standard ZIP.') from None
+            remaining -= len(data)
+            if item.file_size > limit or b'\0' in data:
+                truncated = True
+            if not data or b'\0' in data:
+                continue
+            text = data.decode('utf-8-sig', errors='replace')
+            snippets.append(dict(name='source.txt', location=name+' / '+filename[:240],
+                                 text='Archive member '+label+'\n'+text))
+    if truncated:
+        warnings.append('ZIP previews are partial. Consult the original ZIP for full names, binary data and remaining source.')
+    index = dict(name='archive-inventory.txt', location=name+' / inventory',
+                 text=f'{len(members)} files in {name}\n'+'\n'.join(inventory))
+    return dict(artifacts=[index, *snippets], warnings=warnings), documents
 
 
 class Preparation:
@@ -156,9 +220,52 @@ class Preparation:
                 audio_path.unlink(missing_ok=True)
         return dict(schema='vision-document-v1',artifacts=artifacts,warnings=warnings,sourceName=name)
 
+    def document(self, path, name, directory, rid):
+        settings = self.venture.documents.settings
+        options = {k:settings.get(k) for k in ('tesseractPath','javaPath','tikaPath','artifactsPath','profile')}
+        atomic_json(directory/'options.json', options)
+        self.command([settings['pythonPath'], str(Path(__file__).with_name('document_worker.py')),
+                      '--source', str(path), '--name', name, '--output', str(directory/'result.json'),
+                      '--options', str(directory/'options.json')], directory, rid)
+        result = directory/'result.json'
+        if result.stat().st_size > MAX_RESULT:
+            raise ValueError('Prepared document exceeds its size limit.')
+        return json.loads(result.read_text(encoding='utf-8'))
+
+    def archive(self, path, name, directory, rid):
+        result, has_documents = zip_preview(path, name)
+        if not has_documents:
+            return result
+        # The optional document worker has lower limits than a Venture source
+        # archive. A failed Office/PDF preview must not discard validated code.
+        documents = self.venture.documents
+        if not documents or not documents.capability()['ready']:
+            result['warnings'].append('Document previews are unavailable. See the original ZIP for embedded documents and images.')
+            return result
+        try:
+            extra = self.document(path, name, directory, rid)
+        except InterruptedError:
+            raise
+        except (ValueError, OSError, subprocess.SubprocessError):
+            result['warnings'].append('Some embedded documents could not be previewed. The ZIP and source previews are available.')
+            return result
+        locations = {item['location'] for item in result['artifacts']}
+        for item in extra.get('artifacts', []):
+            if item.get('location') in locations and item.get('kind') == 'extracted-text':
+                continue
+            if len(result['artifacts']) >= 250:
+                result['warnings'].append('Embedded document previews reached the package limit. See the original ZIP.')
+                break
+            result['artifacts'].append(item)
+        for warning in extra.get('warnings', []):
+            # The document worker does not know about our source-code reader.
+            if not warning.startswith('Unsupported archive entry retained only in original: '):
+                result['warnings'].append(warning)
+        return result
+
     def extract(self,file: dict,directory: Path,rid: str) -> dict:
         path=Path(file['path']);name=file['name'];suffix=Path(name).suffix.lower()
-        if suffix=='.zip':check_zip(path)
+        if suffix=='.zip':return self.archive(path,name,directory,rid)
         if suffix in TEXT:
             data=path.read_bytes()[:8*1024*1024]
             try:text=data.decode('utf-8-sig')
@@ -171,13 +278,7 @@ class Preparation:
         if suffix in MEDIA:return self.media(path,name,directory,rid)
         documents=self.venture.documents
         if suffix in DOCUMENT|IMAGE and documents and documents.capability()['ready']:
-            options={k:documents.settings.get(k) for k in ('tesseractPath','javaPath','tikaPath','artifactsPath','profile')}
-            atomic_json(directory/'options.json',options)
-            self.command([documents.settings['pythonPath'],str(Path(__file__).with_name('document_worker.py')),
-                          '--source',str(path),'--name',name,'--output',str(directory/'result.json'),'--options',str(directory/'options.json')],directory,rid)
-            result=directory/'result.json'
-            if result.stat().st_size>MAX_RESULT:raise ValueError('Prepared document exceeds its size limit.')
-            return json.loads(result.read_text(encoding='utf-8'))
+            return self.document(path,name,directory,rid)
         if suffix in IMAGE:return dict(artifacts=[self.image(path,name)],warnings=[])
         return dict(artifacts=[],warnings=['No installed local extractor for this file. The original is preserved in the code-interpreter package; interpretation may require a supported conversion.'])
 
@@ -187,7 +288,8 @@ class Preparation:
         digest=checksum(source)
         # Include filename/type and pipeline version: equal bytes under different
         # extensions must not accidentally reuse the wrong parser or source name.
-        token=hashlib.sha256((digest+'\0'+file['name']+'\0v1').encode()).hexdigest()
+        version = 'zip-v2' if Path(file['name']).suffix.lower() == '.zip' else 'v1'
+        token=hashlib.sha256((digest+'\0'+file['name']+'\0'+version).encode()).hexdigest()
         root=self.venture.root(cid)/'prepared'/token
         receipt=root/'receipt.json'
         if receipt.is_file():
@@ -274,7 +376,10 @@ class Preparation:
             if len(visuals)>=24:break
         notes='\n'.join(file['originalName']+': '+note for file in prepared for note in file['notes'])
         excerpts=self.retrieve(row['project_id'],row['message'],[p['source'] for p in prepared])
-        evidence='\n\n'.join(s for s in ['ATTACHMENT PREPARATION NOTES\n'+notes if notes else '',
+        archives = [file['name']+' → original/'+disk_name(file['originalName']) for file in prepared
+                    if Path(file['originalName']).suffix.lower()=='.zip']
+        evidence='\n\n'.join(s for s in ['ZIPs in Code Interpreter (open the inner ZIP under original/ for complete contents; prepared/ has a file inventory and partial previews)\n'+'\n'.join(archives) if archives else '',
+                    'ATTACHMENT PREPARATION NOTES\n'+notes if notes else '',
                     'SELECTED LOCAL SEARCH EXCERPTS (not exhaustive; full originals and prepared evidence are in the file packages)\n'+excerpts if excerpts else '',
                     'Visual previews are bounded. Do not infer that unshown pages/frames were inspected.' if prepared else ''] if s)
         return prepared,visuals,evidence

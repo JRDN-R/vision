@@ -1,8 +1,8 @@
 {
-  "title": "Astra 6.3 in Venture",
+  "title": "Venture file uploads",
   "items": [
-    "Astra 6.3 leads the model list. Venture keeps your saved model until you choose another one.",
-    "Tap the model name to set reasoning, verbosity, service tier, response format and prompt variables. Check token usage for the latest request when available.",
-    "Turn on Save to PC to organize copies in AI Output by chat. Tap a generated download link on your phone while signed in to Venture."
+    "Attach a source ZIP and PDF together with Code & files. The PC confirms your files before Venture sends your message.",
+    "Keep Venture open while uploading. If the connection drops, tap Resume upload to continue from the last saved piece.",
+    "After sending, tap an attachment in the chat to download the original from the PC."
   ]
 }

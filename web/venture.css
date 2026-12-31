@@ -125,6 +125,16 @@ venture-qwen-symbol[data-ready] .venture-qwen-frame{visibility:visible}
 .venture-local-image img { display:block;max-width:100%;max-height:72vh;object-fit:contain;margin:12px auto; }
 .venture-activity.pending { flex-wrap:wrap;justify-content:flex-start; }
 .venture-activity.pending>span { flex-basis:100%;white-space:normal;overflow:visible; }
+.venture-activity.pending:has(#ventureCancelUpload:not([hidden])) { gap:0 12px;justify-content:space-between; }
+.venture-activity.pending:has(#ventureCheck[hidden])>span { flex:1 1 160px; }
+#ventureUploadProgress { width:100%;height:5px;margin:0 0 8px;accent-color:var(--accent);background:#323d2d;border:0;border-radius:6px;overflow:hidden; }
+#ventureUploadProgress:not([hidden]) { display:block; }
+#ventureUploadProgress::-webkit-progress-bar { background:#323d2d; }
+#ventureUploadProgress::-webkit-progress-value { background:var(--accent); }
+#ventureCancelUpload, .venture-activity.pending #ventureCheck { min-height:38px;padding:5px 0; }
+.venture-upload svg { flex:none; }
+.venture-upload small { display:block;color:#97ab8b;font-size:10px;margin-top:2px; }
+.venture-attachment button:disabled { opacity:.45; }
 .venture-image-row{display:flex;gap:10px;width:max-content;max-width:88%;margin:0 0 12px auto;overflow-x:auto;overscroll-behavior-inline:contain;scroll-snap-type:x proximity;padding:3px 1px 8px;scrollbar-width:thin;scrollbar-color:#63794b transparent}
 .venture-root .venture-photo{position:relative;flex:0 0 112px;width:112px;height:112px;border:1px solid #5e714c44;border-radius:13px;overflow:hidden;scroll-snap-align:end;padding:0;background:#293123;cursor:zoom-in}
 .venture-photo img{display:block;width:100%;height:100%;object-fit:cover;color:transparent}

@@ -148,6 +148,25 @@ with scripts off by default.
 
 ## Attachments, retrieval and limits
 
+Turn on **Code & files**, then attach the source ZIP and any PDFs together.
+Keep the page open until Venture confirms the message. If a transfer pauses,
+use **Resume upload** on that page. **Cancel upload** keeps the draft and
+file selection. Reloading can lose both. After acceptance, tapping a file
+in the chat downloads its original from the PC. Incoming files are retained
+under the conversation's `uploads` folder independently of **Save to PC**,
+which controls extra copies of generated output.
+
+On processors advertising `ventureUploadsV1`, the browser sends 2 MiB
+pieces with SHA-256 checksums. The PC tracks confirmed offsets by account,
+conversation and request ID. Only the final JSON submission can queue a run.
+The PC rechecks all pieces and ZIP metadata before accepting it. Unfinished
+transfers expire after 24 hours of inactivity and count toward an account
+limit of eight transfers and 256 MiB. Earlier clients can still submit multipart
+requests. Password-protected ZIPs, links and unsafe member paths are rejected.
+The source preview covers up to 150 text files, 64 KiB each and 2 MB in total.
+Code Interpreter can read the complete ZIP in the evidence package's `original/`
+folder even when a preview is partial.
+
 Venture uses the existing offline tools rather than treating every binary as text:
 PDF/Office extraction and page previews, spreadsheet evidence, image input,
 local audio transcription and bounded video frames, text/code and safe ZIP
@@ -161,7 +180,7 @@ vector database or semantic embedding model. Prepared archives/original files
 remain available to Code Interpreter where supported. The selected OpenAI model
 still performs reasoning and code execution in OpenAI's environment.
 
-Current bounds include 20 chat attachments, 128 MiB per upload, 100 MiB retained
+Current bounds include 20 chat attachments totaling 128 MiB per message, 100 MiB retained
 per generated artifact, bounded ZIP expansion (2,000 entries/256 MiB/ratio 200),
 32-megapixel image inspection, up to 120 video frames, two-hour videos and
 eight-hour audio. Existing document extractor limits still apply. These are

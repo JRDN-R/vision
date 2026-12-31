@@ -456,16 +456,27 @@ class Sessions:
             from venture import DEFAULT_SETTINGS, UPLOAD_LIMIT as VENTURE_UPLOAD_LIMIT, disk_name
             venture = self.venture.ensure(project_id)
             upload_limit = VENTURE_UPLOAD_LIMIT if venture else UPLOAD_LIMIT
-            request.max_content_length = upload_limit + (1024*1024 if venture else 0)
-            try:
-                options = json.loads(request.form.get('options', '{}'))
-                if not isinstance(options, dict):
-                    raise ValueError()
-            except ValueError:
-                raise self.Error('Invalid run options.')
+            g.venture_run = bool(venture)
+            # Venture sends a small JSON request after the PC has confirmed every
+            # file. Keep multipart support for the board and earlier clients.
+            if request.is_json:
+                if not venture or g.auth_kind != 'firebase-google':
+                    raise self.Error('Sign in to send a Venture message.', 403)
+                request.max_content_length = 2*1024*1024
+                options = request.get_json(silent=True)
+            else:
+                request.max_content_length = upload_limit + (1024*1024 if venture else 0)
+                if 'options' not in request.form:
+                    raise self.Error('The upload arrived incomplete. Keep Venture open and send again. If this repeats, copy your draft, reopen Venture and reselect the files.')
+                try:
+                    options = json.loads(request.form['options'])
+                except ValueError:
+                    raise self.Error('The message settings arrived incomplete. Please send again.') from None
+            if not isinstance(options, dict):
+                raise self.Error('The message settings arrived incomplete. Please send again.')
             client_id = options.get('clientRequestId', '')
             if not isinstance(client_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', client_id):
-                raise self.Error('A valid clientRequestId is required.')
+                raise self.Error('The message identifier was missing or invalid. Please send again.')
             with self.db() as db:
                 old = db.execute('SELECT * FROM project_runs WHERE project_id=? AND client_id=?', (project_id, client_id)).fetchone()
             if old:
@@ -543,14 +554,17 @@ class Sessions:
                 reused = json.loads(target['inputs_json'])
                 if any(not Path(f['path']).is_file() for f in reused):
                     raise self.Error('An original attachment is missing. Reattach it before retrying.', 409)
-            uploads = []
-            for field in ('file', 'archive', 'attachments', 'attachments[]'):
-                uploads.extend(request.files.getlist(field))
-            if (uploads or reused) and not local and not run_options['codeInterpreter']:
+            uploads, staged = [], options.get('stagedFiles', [])
+            if not isinstance(staged, list) or ('stagedFiles' in options and (not request.is_json or not staged or retry_of)):
+                raise self.Error('Invalid Venture upload list. Reselect the files.')
+            if not request.is_json:
+                for field in ('file', 'archive', 'attachments', 'attachments[]'):
+                    uploads.extend(request.files.getlist(field))
+            if (uploads or reused or staged) and not local and not run_options['codeInterpreter']:
                 raise self.Error('Enable Code & files to send a board or attachments.')
-            if len(uploads) + len(reused) > 20:
+            if len(uploads) + len(reused) + len(staged) > 20:
                 raise self.Error('Attach up to 20 files per message.')
-            if not uploads and not reused and not board_context and not message.strip():
+            if not uploads and not reused and not staged and not board_context and not message.strip():
                 raise self.Error('Write a message or attach a project.')
             run_id = secrets.token_hex(16)
             directory = self.venture.run_directory(project_id, run_id)
@@ -572,6 +586,18 @@ class Sessions:
                                 raise self.Error('Attachments exceed this connection’s '+str(upload_limit//(1024*1024))+' MB limit.', 413)
                             target.write(chunk)
                     inputs.append(dict(path=str(path), name=name, mime=upload.mimetype or 'application/octet-stream', size=size))
+                if staged:
+                    inputs = self.venture.uploads.materialize(project_id, g.uid, client_id, staged, directory)
+                if venture:
+                    from venture_files import check_zip
+                    for item in inputs[len(reused):]:
+                        if Path(item['name']).suffix.lower() == '.zip':
+                            try:
+                                check_zip(Path(item['path']))
+                            except ValueError as error:
+                                if staged:
+                                    self.venture.uploads.discard(project_id, g.uid, client_id)
+                                raise self.Error(f"{item['name']} — {error}") from None
                 with self.db() as db:
                     db.execute('BEGIN IMMEDIATE')
                     self.venture.assert_not_deleted(project_id,db)
@@ -607,6 +633,8 @@ class Sessions:
                 import shutil
                 shutil.rmtree(directory, ignore_errors=True)
                 raise
+            if staged:
+                self.venture.uploads.discard(project_id, g.uid, client_id)
             snap = self.update(run_id)
             self.wake.set()
             return jsonify(snap), 202

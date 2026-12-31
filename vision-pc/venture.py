@@ -119,6 +119,8 @@ class Venture:
         self.memory=Memory(self)
         from venture_workspace import Workspace
         self.workspace=Workspace(self)
+        from venture_uploads import VentureUploads
+        self.uploads=VentureUploads(self)
         self.register_routes()
 
     def initialize(self):
@@ -170,6 +172,7 @@ class Venture:
         self.memory.initialize()
         self.dictation.initialize()
         self.workspace.initialize()
+        self.uploads.initialize()
         with self.db() as db:
             pending=db.execute('SELECT * FROM venture_conversations WHERE deleted_at IS NOT NULL AND purge_pending=1').fetchall()
         for row in pending:

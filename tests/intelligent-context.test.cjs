@@ -21,7 +21,8 @@ function harness(){
   venturePostPending:async()=>{calls.push(c.venture.pending.form);c.venture.pending=null;},
   projectRequest:async()=>({revision:c.state.projectCloud.revision,status:'ready'}),projectResponse:async v=>v};
  el('ventureIncludeBoard').checked=true;
- vm.createContext(c);vm.runInContext(contextSource+'\n'+sendSource,c);
+ vm.createContext(c);vm.runInContext(fs.readFileSync('web/venture-uploads.js','utf8'),c);
+ vm.runInContext(contextSource+'\n'+sendSource,c);
  const run=code=>vm.runInContext(code,c);
  run("ventureContext.capable=true;ventureContext.scope=ventureContextScope();");
  return {c,el,calls,run};

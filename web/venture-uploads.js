@@ -1,0 +1,110 @@
+/* Keep native file handles out of the final request. The processor acknowledges
+ * each byte range, then accepts the complete set and message under one ID. */
+function ventureTransferPath(pending){
+ return venturePath(pending.cid)+'/transfers/'+encodeURIComponent(pending.clientRequestId);
+}
+function ventureUploadActive(pending){
+ return !!pending?.form?.files?.length&&!pending.submitted;
+}
+function ventureTransferCheck(pending,epoch){
+ if(venture.epoch!==epoch||venture.pending!==pending||pending.cancelled)throw new DOMException('Upload stopped','AbortError');
+}
+function ventureTransferProgress(pending,received,total,index){
+ const pct=total?Math.floor(100*received/total):100;
+ pending.progress='Saving to PC · File '+(index+1)+' of '+pending.form.files.length+' · '+pct+'%';
+ const meter=$('ventureUploadProgress');
+ meter.hidden=false;meter.value=pct;
+ $('ventureActivity').textContent=pending.progress;
+}
+function ventureDiscardTransfer(pending){
+ if(pending.form?.files?.length)void ventureJSON(ventureTransferPath(pending),'DELETE').catch(()=>{});
+}
+function ventureCancelTransfer(){
+ const pending=venture.pending;
+ if(!ventureUploadActive(pending))return;
+ pending.cancelled=true;
+ pending.controller?.abort();
+ venture.pending=null;
+ ventureDiscardTransfer(pending);
+ $('ventureUploadProgress').hidden=true;
+ ventureSetNotice('Upload cancelled. Your message and file selection are still here.');
+ venturePaintStatus();
+}
+async function ventureReadChunk(file,start,end){
+ try{
+  const bytes=await file.slice(start,end).arrayBuffer();
+  if(bytes.byteLength===end-start)return bytes;
+ }catch{}
+ const error=new Error('Could not read '+file.name+'. Download it to your device, remove the attachment and select it again.');
+ error.status=400;
+ throw error;
+}
+async function ventureStageFiles(pending,epoch){
+ const {files,options}=pending.form,path=ventureTransferPath(pending);
+ const signal=pending.controller.signal;
+ const json=async(url,init)=>{
+  ventureTransferCheck(pending,epoch);
+  const response=await ventureFetch(url,{...init,signal,timeoutMs:90000});
+  const data=await response.json();
+  ventureTransferCheck(pending,epoch);
+  return data;
+ };
+ const total=files.reduce((n,file)=>n+file.size,0);
+ const state=await json(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:options.stagedFiles})});
+ if(state.accepted){pending.submitted=true;return;}
+ const {chunkBytes,received}=state;
+ if(!Number.isSafeInteger(chunkBytes)||chunkBytes<1||chunkBytes>8*1024*1024||
+    !Array.isArray(received)||received.length!==files.length||
+    received.some((n,i)=>!Number.isSafeInteger(n)||n<0||n>files[i].size))
+  throw new Error('The PC could not confirm the upload position.');
+ let done=received.reduce((a,b)=>a+b,0);
+ for(const [index,file] of files.entries()){
+  let offset=received[index];
+  ventureTransferProgress(pending,done,total,index);
+  while(offset<file.size){
+   const end=Math.min(offset+chunkBytes,file.size);
+   const bytes=await ventureReadChunk(file,offset,end);
+   // Older embedded web views can lack Web Crypto. The PC always hashes
+   // each piece and verifies the stored bytes again during assembly.
+   const digest=crypto.subtle?await crypto.subtle.digest('SHA-256',bytes):null;
+   const checksum=digest?'&sha256='+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join(''):'';
+   const reply=await json(path+'/'+index+'?offset='+offset+checksum,
+     {method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes});
+   if(reply.received!==end)throw new Error('The PC could not confirm this file. Resume to verify it.');
+   done+=end-offset;offset=end;
+   ventureTransferProgress(pending,done,total,index);
+  }
+ }
+}
+async function ventureSubmitTransfer(pending,epoch){
+ const {files,options}=pending.form;
+ if(files.length){
+  pending.controller=new AbortController();
+  try{await ventureStageFiles(pending,epoch);}
+  finally{if(epoch===venture.epoch)$('ventureUploadProgress').hidden=true;}
+ }
+ ventureTransferCheck(pending,epoch);
+ // Only persist an ID once a model request might be accepted. Before that a
+ // cancelled or interrupted transfer can never create a paid request.
+ pending.submitted=true;
+ pending.progress=files.length?'Files on PC · Sending message…':'Sending message…';
+ ventureRemember('pending-'+pending.cid,{clientRequestId:pending.clientRequestId,cid:pending.cid});
+ venturePaintStatus();
+ return ventureJSON(ventureRunPath(pending.cid),'POST',options);
+}
+function venturePrepareSubmission(cid,options,files,boardFile){
+ if(files.length+(boardFile?1:0)>20)throw new Error('Send up to 20 files, including the board.');
+ if(venture.transferSupported){
+  const inputs=boardFile?[new File([boardFile],'vision-board.zip',{type:'application/zip'}),...files]:files;
+  const snapshot=JSON.parse(JSON.stringify(options));
+  if(inputs.length)snapshot.stagedFiles=inputs.map(file=>({name:file.name,size:file.size,mime:file.type||'application/octet-stream'}));
+  return {cid,clientRequestId:options.clientRequestId,form:{options:snapshot,files:inputs},submitted:false};
+ }
+ // Older processors only understand multipart submissions.
+ const form=new FormData();
+ form.append('options',JSON.stringify(options));
+ if(boardFile)form.append('file',boardFile,'vision-board.zip');
+ for(const file of files)form.append('attachments',file,file.name);
+ ventureRemember('pending-'+cid,{clientRequestId:options.clientRequestId,cid});
+ return {cid,clientRequestId:options.clientRequestId,form,submitted:true};
+}
