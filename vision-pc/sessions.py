@@ -517,7 +517,14 @@ class Sessions:
                 options = self.venture.recovery_options(project_id,recovery_id,options)
             local = options.get('model') in ('qwen3.8-local','qwen-ultra-local')
             selected_local_profile = None
-            if g.auth_kind == 'firebase-google' and venture:
+            if recovery_id is not None:
+                # The owner explicitly confirmed the failed turn's hosted
+                # model. Its settings came from the saved run, not a browser
+                # snapshot of the account default. Never reinterpret a local
+                # model as a hosted recovery or mutate account preferences.
+                if local or not options.get('model'):
+                    raise self.Error('Only saved hosted responses can be continued.',409)
+            elif g.auth_kind == 'firebase-google' and venture:
                 selected_local_profile = self.local.accept(g.uid, options)
             elif local:
                 raise self.Error('Sign in to your account to use Qwen.', 403)
@@ -848,23 +855,28 @@ class Sessions:
                        for handle,item in part_inputs.items()]
             evidence += '\n\nLarge originals on the PC (available through venture_parts)\n' + json.dumps(listing, ensure_ascii=False)
         uploaded, seen = [], set()
-        for file in files:
-            if file['path'] in seen:
-                continue
-            seen.add(file['path'])
-            # The processor may have a slow upstream connection. These are
-            # file transfers only. Keep the response submission guard intact.
-            transfer_options = {'timeout': (120, 300)} if file.get('size', 0) > 16*1024*1024 else {}
-            with open(file['path'], 'rb') as source:
-                if container:
-                    self.call_json(key, 'POST', '/containers/'+container+'/files', files={'file': (file['name'], source, file['mime'])}, **transfer_options)
-                else:
-                    result = self.call_json(key, 'POST', '/files', data={'purpose': 'user_data', 'expires_after[anchor]': 'created_at', 'expires_after[seconds]': '86400'}, files={'file': (file['name'], source, file['mime'])}, **transfer_options)
-                    uploaded.append(result['id'])
-                    if row.get('board_context_json') or part_inputs:
-                        with self.db() as db:
-                            db.execute('INSERT OR REPLACE INTO context_uploads VALUES(?,?,?,NULL)',
-                                       (row['id'],'attachment:'+hashlib.sha256(file['path'].encode()).hexdigest(),result['id']))
+        try:
+            for file in files:
+                if file['path'] in seen:
+                    continue
+                seen.add(file['path'])
+                # The processor may have a slow upstream connection. These are
+                # file transfers only. Keep the response submission guard intact.
+                transfer_options = {'timeout': (120, 300)} if file.get('size', 0) > 16*1024*1024 else {}
+                with open(file['path'], 'rb') as source:
+                    if container:
+                        self.call_json(key, 'POST', '/containers/'+container+'/files', files={'file': (file['name'], source, file['mime'])}, **transfer_options)
+                    else:
+                        result = self.call_json(key, 'POST', '/files', data={'purpose': 'user_data', 'expires_after[anchor]': 'created_at', 'expires_after[seconds]': '86400'}, files={'file': (file['name'], source, file['mime'])}, **transfer_options)
+                        uploaded.append(result['id'])
+                        if row.get('board_context_json') or part_inputs:
+                            with self.db() as db:
+                                db.execute('INSERT OR REPLACE INTO context_uploads VALUES(?,?,?,NULL)',
+                                           (row['id'],'attachment:'+hashlib.sha256(file['path'].encode()).hexdigest(),result['id']))
+        finally:
+            # Release private recovery bundles even if an upload was interrupted.
+            for temp in {f['_recovery_tmp'] for f in files if f.get('_recovery_tmp')}:
+                temp.cleanup()
         if dedicated:
             if self.row(row['id'])['cancel_requested']:
                 raise InterruptedError()

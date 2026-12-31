@@ -109,6 +109,7 @@ function ventureInstall(){
 function ventureSidebar(open){$('visionVenture').classList.toggle('history-open',open);$('ventureHistoryToggle').setAttribute('aria-expanded',String(open));const mobile=matchMedia('(max-width:760px)').matches;$('ventureScrim').hidden=!open||!mobile;$('ventureSidebar').inert=!open;$('visionVenture').querySelector('.venture-main').inert=mobile&&open;}
 function ventureIdentity(){
  const uid=ventureScope();if(uid===venture.uid)return;
+ ventureRecoveryDrafts.clear();
  ventureClearAlerts();
  ventureConfigureUploads();
  venture.pending?.controller?.abort();$('ventureUploadProgress').hidden=true;venture.transferSupported=false;venture.epoch++;venture.selection++;venture.uid=uid;if(typeof ventureCloseLocalInfo==='function')ventureCloseLocalInfo();if(typeof ventureImagesReset==='function')ventureImagesReset();if(typeof ventureContextReset==='function')ventureContextReset();venture.ready=false;venture.current=null;venture.runs=[];venture.history=[];venture.files=[];venture.drafts.clear();venture.editDraft=null;venture.editing=false;venture.pending=null;venture.calibration=null;venture.funding=null;venture.fundingError='';venture.fundingSerial=(venture.fundingSerial||0)+1;venture.fundingRequest=null;venture.fundingSaving=false;venture.models=null;venture.advanced=false;ventureCloseVariableEditor();$('ventureVariableList').replaceChildren();venture.localCapability=null;venture.modelsLoading=false;ventureUltraProgressState.clear();venture.ultraNoticePromise=null;document.querySelectorAll('.venture-local-image,.venture-ultra-notice,.venture-local-notice').forEach(d=>d.close());venture.modelNotice='';venture.fundingReturn=null;venture.sending=false;venture.cancelling=false;venture.polling=false;venture.cursor=0;venture.settings=ventureSettings();venture.preferenceRevision=undefined;venture.defaultEpoch='';venture.localAcknowledged=false;venture.explicitModelSelection=false;venture.profiles={};venture.savedSettingsVersion=venture.settingsVersion;venture.rendered.clear();ventureResetAvatar();$('ventureAvatarStatus').textContent='Photos are automatically cropped and compressed.';$('ventureStoragePath').textContent='';$('ventureStorageDetails').hidden=true;clearTimeout(venture.poll);clearTimeout(venture.settingsSaving);ventureStopDictation();
@@ -159,6 +160,8 @@ function ventureResolvePending(){
  const found=venture.runs.find(r=>r.clientRequestId===venture.pending.clientRequestId);
  if(!found)return;
  const recovery=!!venture.pending.recoveryOf;
+ if(recovery&&venture.pending.cid===venture.current.id&&found.recoveryOf===venture.pending.recoveryOf)
+  ventureRecoveryDrafts.delete(ventureRecoveryDraftKey(venture.pending.cid,found.recoveryOf));
  ventureRemember('pending-'+venture.current.id,null);venture.pending=null;venture.uploadNotice=false;
  if(!recovery){venture.editDraft=null;venture.files=[];$('ventureMessage').value='';venture.drafts.delete(venture.current.id);venturePaintAttachments();}
 }

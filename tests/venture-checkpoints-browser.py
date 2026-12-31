@@ -44,7 +44,8 @@ def exercise(browser, width):
        }
        if(path.endsWith('/recover')){
         requests.push({path,method,body});
-        if(requests.length===1)throw Error('Connection interrupted.');
+        if(requests.length===1)throw Object.assign(Error('Account preferences changed.'),{status:409});
+        if(requests.length===2)throw Error('Connection interrupted.');
         return {runId:'second',clientRequestId:body.clientRequestId,createdAt:time(0),status:'queued',
           recoveryOf:run.runId,message:body.message,model:run.model};
        }
@@ -117,9 +118,13 @@ def exercise(browser, width):
     page.screenshot(path=str(shots/f'failure-{width}.png'))
     page.click('[data-v-action="recover"]')
     assert 'API credits' in page.inner_text('.venture-recovery-dialog')
+    page.fill('.venture-recovery-dialog textarea', 'Discard this instruction.')
+    page.click('.venture-recovery-dialog [type=reset]')
+    assert page.input_value('.venture-recovery-dialog textarea') == ''
     page.click('.venture-recovery-dialog [type=button]')
     assert not page.evaluate('requests.length')
     page.click('[data-v-action="recover"]')
+    assert page.input_value('.venture-recovery-dialog textarea') == ''
     page.fill('.venture-recovery-dialog textarea', 'Check the draft first.')
     page.screenshot(path=str(shots/f'recovery-{width}.png'))
     page.click('.venture-recovery-dialog [type=submit]')
@@ -128,9 +133,29 @@ def exercise(browser, width):
     assert page.evaluate("requests[0].path") == '/venture/conversations/example/runs/example-run/recover'
     assert page.evaluate("requests[0].body.message") == 'Check the draft first.'
     assert page.evaluate("requests[0].body.confirmed")
-    assert 'Check the draft' not in page.evaluate('JSON.stringify(localStorage)')
+    assert page.evaluate("Object.keys(requests[0].body).sort()") == ['clientRequestId','confirmed','message']
+    assert page.evaluate('!venture.pending && venture.runs.length===1')
+    assert 'preferences changed' in page.inner_text('#ventureNotice')
+    assert page.input_value('#ventureMessage') == 'Follow-up draft.'
+    # Neither another conversation nor another failed turn inherits these instructions.
+    for cid, rid in [('other-chat','example-run'),('example','different-run')]:
+        page.evaluate("""([cid,rid])=>{
+          venture.current.id=cid;
+          venture.runs=[{...run,ventureId:cid,runId:rid}];venturePaint();
+        }""",[cid,rid])
+        page.click('[data-v-action="recover"]')
+        assert page.input_value('.venture-recovery-dialog textarea') == ''
+        page.click('.venture-recovery-dialog [type=button]')
+    page.evaluate("venture.current.id='example';venture.runs=[run];venturePaint()")
+    page.click('[data-v-action="recover"]')
+    assert page.input_value('.venture-recovery-dialog textarea') == 'Check the draft first.'
+    assert page.evaluate('requests.length===1')
+    page.click('.venture-recovery-dialog [type=submit]')
+    assert page.evaluate('requests.length===2 && requests[0].body.clientRequestId!==requests[1].body.clientRequestId')
+    assert page.evaluate("requests[1].body.message") == 'Check the draft first.'
+    assert 'Check the draft' not in page.evaluate('JSON.stringify([localStorage,sessionStorage])')
     page.click('#ventureCheck')
-    assert page.evaluate('requests.length===2&&requests[0].body.clientRequestId===requests[1].body.clientRequestId')
+    assert page.evaluate('requests.length===3&&requests[1].body.clientRequestId===requests[2].body.clientRequestId')
     assert page.evaluate('!venture.pending && venture.runs.length===2')
     assert page.input_value('#ventureMessage') == 'Follow-up draft.'
     assert 'Recovery request' in page.inner_text('#ventureTurns')
@@ -138,8 +163,20 @@ def exercise(browser, width):
      venture.runs=[run]; delete run.checkpoint;run.artifacts=[];run.text='';venturePaint();
     }""")
     assert 'Restart from original' in page.inner_text('[data-v-action="recover"]')
+    page.click('[data-v-action="recover"]')
+    assert page.input_value('.venture-recovery-dialog textarea') == ''
+    page.fill('.venture-recovery-dialog textarea', 'Private notes.')
+    page.click('.venture-recovery-dialog [type=button]')
+    page.click('[data-v-action="recover"]')
+    assert page.input_value('.venture-recovery-dialog textarea') == 'Private notes.'
+    page.click('.venture-recovery-dialog [type=button]')
     page.evaluate("run.canRecover=false;venturePaint()")
     assert not page.locator('[data-v-action=recover]').count()
+    page.evaluate("run.canRecover=true;venturePaint()")
+    page.click('[data-v-action="recover"]')
+    page.evaluate("window.testSignOut()")
+    assert page.evaluate('ventureRecoveryDrafts.size===0')
+    assert not page.locator('.venture-recovery-dialog').count()
     assert not errors, errors
     page.close()
 

@@ -142,7 +142,11 @@ identifies it. With Code & files off, Venture still saves visible answer text.
   expire after 20 minutes of inactivity. The PC cannot restore expired files.
 - **Continue from saved work** opens an explicit confirmation for a new
   billable request with the original settings, retained chat and attachments,
-  saved drafts and any new guidance. With no saved output, this starts from
+  saved drafts and any new guidance. The original hosted model stays selected
+  for that request even when your account default changes. If the PC rejects
+  your request, reopen the dialog in the same tab to edit your instructions.
+  More than 16 eligible, verified drafts are sent in temporary ZIPs with a
+  manifest. Your original uploads stay separate. With no saved output, this starts from
   the original request and files. Keep the original conversation until you
   have downloaded anything you want to keep.
 - **Notify me** provides an alert while the page stays open. On servers with

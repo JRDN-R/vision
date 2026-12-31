@@ -1,8 +1,8 @@
 {
-  "title": "Keep your progress in Venture",
+  "title": "Continue from saved work",
   "items": [
-    "Follow a long request with elapsed time and updates from the PC.",
-    "The updated PC saves available work during a run and checks for downloadable files if it fails.",
-    "Continue an interrupted task using saved work and original attachments. Starting another request may incur API charges."
+    "Venture can now continue a failed run even if your account settings have changed.",
+    "Recovery keeps the original model and its settings. You confirm before a new paid request starts.",
+    "The PC groups large collections of saved files for faster transfers."
   ]
 }

@@ -31,6 +31,54 @@ class RecoveryTests(unittest.TestCase):
         return self.client.post(self.path+'/runs/'+rid+'/recover',headers=self.a if headers is None else headers,
                                 json={**self.opts,**changes})
 
+    def choose(self, model):
+        prefs=self.service.local.preferences
+        current=prefs.get('firebase:alice')
+        return prefs.put('firebase:alice',dict(preferenceRevision=current['preferenceRevision'],
+            defaultEpoch=current['defaultEpoch'],explicitModelSelection=True,
+            settings=dict(model=model,maxOutputTokens=16000,runOptions=dict(mode='auto'))))
+
+    def test_confirmed_astra_recovery_after_account_settings_refresh(self):
+        selected=self.choose('gpt-6.3-astra')
+        opts=dict(model='gpt-6.3-astra',message='Finish the scan',clientRequestId='saved-scan',
+                  maxOutputTokens=128000,runOptions=dict(mode='persistent',codeInterpreter=True,saveToPC=True),
+                  preferenceRevision=selected['preferenceRevision'])
+        endpoint='/api/projects/'+self.cid+'/runs'
+        initial=self.client.post(endpoint,headers=self.a,json=opts)
+        self.assertEqual(initial.status_code,202,initial.json)
+        rid=initial.json['runId']
+        self.service.update(rid,status='error',text='The model is ready for export.',key_cipher=None)
+        current=self.choose('gpt-6.3-astra')
+        self.assertGreater(current['preferenceRevision'],selected['preferenceRevision'])
+        # A stale ordinary send must still be rejected.
+        stale=self.client.post(endpoint,headers=self.a,json=dict(opts,clientRequestId='stale'))
+        self.assertEqual(stale.status_code,409,stale.json)
+        rejected=self.recover(rid,preferenceRevision=selected['preferenceRevision'])
+        self.assertEqual(rejected.status_code,400,rejected.json)
+        accepted=self.recover(rid,message='Use the saved mesh and export the model first.')
+        self.assertEqual(accepted.status_code,202,accepted.json)
+        self.assertEqual(accepted.json['recoveryOf'],rid)
+        self.assertEqual(accepted.json['model'],opts['model'])
+        self.assertEqual(accepted.json['maxOutputTokens'],128000)
+        self.assertEqual(accepted.json['runOptions'],initial.json['runOptions'])
+        self.assertEqual(accepted.json['runId'],self.recover(rid).json['runId'])
+        self.assertEqual(current,self.service.local.preferences.get('firebase:alice'))
+
+    def test_explicit_recovery_pins_original_model_and_leaves_other_default_intact(self):
+        failed=self.submit().json['runId']
+        self.service.update(failed,status='error',key_cipher=None)
+        current=self.choose('gpt-6.3-astra')
+        accepted=self.recover(failed)
+        self.assertEqual(accepted.status_code,202,accepted.json)
+        self.assertEqual(accepted.json['model'],'gpt-6-astra')
+        self.assertEqual(current,self.service.local.preferences.get('firebase:alice'))
+
+    def test_recovery_refuses_an_inconsistent_local_model_record(self):
+        failed=self.submit().json['runId']
+        self.service.update(failed,status='error',model='qwen3.8-local',key_cipher=None)
+        self.assertEqual(self.recover(failed).status_code,409)
+        self.assertFalse(self.service.work_once())
+
     def test_requires_fresh_approval_auth_and_terminal_hosted_source(self):
         rid = self.submit().json['runId']
         self.assertEqual(self.recover(rid).status_code,409)

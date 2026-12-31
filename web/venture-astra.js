@@ -266,7 +266,7 @@ let ventureDeviceAlerts=null;
 function ventureClearAlerts(){
  for(const entry of ventureAlerts.values())clearTimeout(entry.timer);
  ventureAlerts.clear();ventureDeviceAlerts=null;
- document.querySelector('.venture-recovery-dialog')?.close();
+ for(const dialog of document.querySelectorAll('.venture-recovery-dialog')){dialog.close();dialog.remove();}
 }
 // Check eligibility once per open chat. A GET never enrolls a device.
 async function ventureSyncDeviceAlerts(toggle=false){
@@ -345,20 +345,40 @@ async function ventureToggleAlert(run){
  venture.rendered.delete(id);venturePaintTurns();
 }
 
+// Keep optional instructions separate from the next chat message. Never persist
+// this map with the submission ID or include another turn's draft in a retry.
+const ventureRecoveryDrafts=new Map();
+function ventureRecoveryDraftKey(cid,rid){return JSON.stringify([venture.uid,cid,rid]);}
 function ventureOpenRecovery(run){
+ if(!venture.current||run.ventureId!==venture.current.id)return;
  if(!run.canRecover||ventureActive(run)||!venture.ready||venture.pending||venture.sending||venture.runs.some(ventureActive)||ventureDictationBusy()){
   ventureSetNotice('Finish the current request before starting recovery.');return;
  }
  const epoch=venture.epoch,cid=venture.current.id,saved=ventureHasSavedWork(run);
+ const draftKey=ventureRecoveryDraftKey(cid,run.runId);
  const dialog=document.createElement('dialog');
  dialog.className='venture-modal venture-recovery-dialog';dialog.setAttribute('aria-labelledby','ventureRecoveryTitle');
  dialog.innerHTML='<form><h2 id="ventureRecoveryTitle">'+(saved?'Continue from saved work?':'Restart from the original?')+'</h2>'+
   '<p>'+(saved?'The new request will use the original prompt, available files and saved work.':'There is no saved output. The new request starts over with the original prompt and available uploads.')+'</p>'+
   '<p class="v-recovery-cost">This starts a new '+escapeHTML(ventureModelIdentity(run.model,run.runOptions?.mode).name)+' request with the original settings and uses API credits. The previous run stays saved.</p>'+
-  '<label>Additional instructions (optional)<textarea rows="3" maxlength="4000" placeholder="What should change this time?"></textarea></label>'+
+  '<label>Additional instructions (optional)<textarea autocomplete="off" rows="3" maxlength="4000" placeholder="What should change this time?"></textarea></label>'+
+  '<div data-draft hidden><small>Draft kept in this tab.</small> <button type="reset">Discard draft</button></div>'+
   '<div class="dialog-actions"><button type="button" autofocus>Cancel</button><button type="submit" class="primary">Start new request</button></div></form>';
  document.body.appendChild(dialog);
  const input=dialog.querySelector('textarea');
+ const draft=dialog.querySelector('[data-draft]');
+ input.value=ventureRecoveryDrafts.get(draftKey)||'';
+ draft.hidden=!input.value;
+ input.oninput=()=>{
+  if(!dialog.open||epoch!==venture.epoch||cid!==venture.current?.id)return;
+  if(input.value)ventureRecoveryDrafts.set(draftKey,input.value);
+  else ventureRecoveryDrafts.delete(draftKey);
+  draft.hidden=!input.value;
+ };
+ dialog.querySelector('form').onreset=()=>{
+  if(epoch!==venture.epoch||cid!==venture.current?.id)return;
+  ventureRecoveryDrafts.delete(draftKey);draft.hidden=true;input.focus();
+ };
  dialog.querySelector('[type="button"]').onclick=()=>dialog.close();
  dialog.querySelector('form').onsubmit=event=>{
   event.preventDefault();
