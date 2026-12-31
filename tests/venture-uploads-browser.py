@@ -26,6 +26,13 @@ fixture = runpy.run_path(str(ROOT / 'tests/venture-smoke.py'), run_name='upload_
 PROMPT = 'Review Counter.swift against the technical overview.\n' + (
     'Check the documented behavior and explain any differences.\n' * 400) + 'End of review.'
 SOURCE = 'struct Counter { let count: Int }'
+SOURCE_COUNT = 2101
+
+
+def source_files():
+    yield 'src/Counter.swift', SOURCE
+    for i in range(1, SOURCE_COUNT):
+        yield f'src/features/Feature{i}.swift', f'struct Feature{i} {{ let counter: Counter }}'
 
 
 class Quiet(WSGIRequestHandler):
@@ -69,7 +76,8 @@ def samples(folder):
     image.save(pdf, 'PDF')
     archive = folder / 'Sample-Project-Source-Archive.zip'
     with zipfile.ZipFile(archive, 'w') as output:
-        output.writestr('src/Counter.swift', SOURCE)
+        for name, text in source_files():
+            output.writestr(name, text, compress_type=zipfile.ZIP_DEFLATED)
         output.writestr('assets/sample.bin', os.urandom(CHUNK_BYTES + 137))
     return [pdf, archive]
 
@@ -97,8 +105,21 @@ def check_worker(case, row, files):
     for original, package in zip(files, packages, strict=True):
         with zipfile.ZipFile(io.BytesIO(package)) as evidence:
             assert json.loads(evidence.read('PREPARATION.json'))['sourceName'] == original.name
-            assert evidence.read('original/' + original.name) == original.read_bytes()
+            delivered = evidence.read('original/' + original.name)
+            assert delivered == original.read_bytes()
             if original.suffix == '.zip':
+                # The previews can be partial. Every source file must reach Code Interpreter.
+                with zipfile.ZipFile(io.BytesIO(delivered)) as project:
+                    assert len(project.infolist()) == SOURCE_COUNT + 1
+                    for name, text in source_files():
+                        assert project.read(name) == text.encode(), name
+                    parts = {name: [json.loads(line)['path'] for line in evidence.read(name).splitlines()]
+                             for name in evidence.namelist()
+                             if name.startswith('parts/part-') and name.endswith('.jsonl')}
+                    assert any(path.startswith('src/features/') for path in parts['parts/part-0002.jsonl'])
+                    indexed = [path for paths in parts.values() for path in paths]
+                    assert f'src/features/Feature{SOURCE_COUNT - 1}.swift' in indexed
+                    assert sorted(indexed) == sorted(project.namelist())
                 assert b'src/Counter.swift' in evidence.read('prepared/001-archive-inventory.txt')
                 assert SOURCE.encode() in evidence.read('prepared/002-source.txt')
 
@@ -140,7 +161,8 @@ def exercise(browser, interrupt):
         assert page.evaluate('venture.runs.length===1 && !venture.pending'), page.evaluate('venture.notice')
         run = page.evaluate('venture.runs[0]')
         assert app.starts == [run['clientRequestId']] * (2 if interrupt else 1)
-        assert app.pieces == [(0, 0), (1, 0), (1, CHUNK_BYTES)], app.pieces
+        assert app.pieces == [(i, offset) for i, f in enumerate(files)
+                              for offset in range(0, f.stat().st_size, CHUNK_BYTES)], app.pieces
         request, = submissions
         assert request.headers['content-type'].startswith('application/json')
         options = request.post_data_json
@@ -156,6 +178,8 @@ def exercise(browser, interrupt):
         check_worker(case, row, files)
         open_chat()
         page.wait_for_function('venture.runs.length===1 && venture.runs[0].status==="completed"')
+        assert page.evaluate('venture.current.id') == row['project_id']
+        assert page.evaluate('venture.runs[0].runId') == row['id']
         for i, original in enumerate(files):
             with page.expect_download() as download:
                 page.click(f'.venture-upload[data-file="{i}"]')
@@ -165,7 +189,8 @@ def exercise(browser, interrupt):
         page.evaluate('ventureClose()')
         page.wait_for_load_state('networkidle')
         assert not errors, errors
-        print(f'Passed {browser.browser_type.name} mobile upload, worker and original downloads (resume={interrupt})')
+        print(f'Passed {browser.browser_type.name} mobile PDF + {SOURCE_COUNT:,} source files, '
+              f'worker and original downloads (resume={interrupt})')
     finally:
         ctx.close()
         http.shutdown()

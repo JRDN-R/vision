@@ -6,7 +6,7 @@ const test=require('node:test');
 function fixture({persistentStorage=new Map()}={}){
  const storage=new Map(),elements=new Map();
  const element=id=>{if(!elements.has(id))elements.set(id,{value:'',hidden:true,disabled:false,textContent:'',innerHTML:'',classList:{toggle(){}},parentElement:{classList:{toggle(){}}},replaceChildren(){},focus(){}});return elements.get(id);};
- const c={console,Map,Set,FormData,Blob,URLSearchParams,AbortController,DOMException,crypto:require('node:crypto').webcrypto,
+ const c={console,Map,Set,FormData,Blob,File,URLSearchParams,AbortController,DOMException,crypto:require('node:crypto').webcrypto,
   $:element,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   localStorage:{getItem:k=>persistentStorage.get(k)??null,setItem:(k,v)=>persistentStorage.set(k,v),removeItem:k=>persistentStorage.delete(k)},
   normalizeRunOptions:o=>o,
@@ -102,6 +102,102 @@ test('a paused transfer retains files until cancelled and has no queued request 
  assert.equal(c.element('ventureMessage').readOnly,false);
  assert.equal(c.element('ventureSend').disabled,false);
  assert.deepEqual(deletes,[['DELETE','/venture/conversations/old-conversation/transfers/one']]);
+});
+
+const MiB=1024**2,GiB=1024**3;
+test('the PC advertises the message limit only for staged uploads, clamped at 20 GB',()=>{
+ const c=fixture();
+ for(const caps of [{},{ventureMaxUploadBytes:20*GiB},{ventureUploadsV1:true},
+                    ...[0,-1,Infinity,2.5,'200',Number.MAX_SAFE_INTEGER+1].map(ventureMaxUploadBytes=>({ventureUploadsV1:true,ventureMaxUploadBytes}))]){
+  c.ventureConfigureUploads(caps);
+  assert.equal(c.ventureUploadLimit(),128*MiB);
+ }
+ c.ventureAddFiles([{name:'too-large.zip',size:128*MiB+1}]);
+ assert.equal(c.state.files.length,0);assert.match(c.state.notice,/128 MB/);
+ c.ventureConfigureUploads({ventureUploadsV1:true,ventureMaxUploadBytes:2*GiB});
+ assert.equal(c.ventureUploadLimit(),2*GiB);
+ c.ventureConfigureUploads({ventureUploadsV1:true,ventureMaxUploadBytes:40*GiB});
+ assert.equal(c.ventureUploadLimit(),20*GiB);
+ const archive={name:'Project.ZIP',size:20*GiB-1};
+ c.ventureAddFiles([archive]);
+ assert.equal(c.state.files.length,1);
+ assert.match(c.element('ventureFootnote').textContent,/20 GB total.*organizes source ZIPs.*Astra.*Keep this page open/);
+ const planned=c.venturePrepareSubmission('chat',{clientRequestId:'test'},[archive],new Blob(['a']));
+ assert.equal(planned.form.options.stagedFiles[0].name,'vision-board.zip');
+ assert.equal(planned.form.options.stagedFiles[1].size,20*GiB-1);
+ assert.throws(()=>c.venturePrepareSubmission('chat',{},[archive],new Blob(['ab'])),/20 GB total/);
+ c.ventureAddFiles([{name:'one',size:1},{name:'two',size:1}]);
+ assert.equal(c.state.files.length,2);assert.match(c.state.notice,/20 GB total/);
+});
+
+test('large transfers report acknowledged per-file bytes even below one percent',()=>{
+ const c=fixture(),pending={form:{files:[{size:8*MiB},{size:20*GiB-8*MiB}]}};
+ c.ventureTransferProgress(pending,16*MiB,20*GiB,1,8*MiB);
+ assert.match(c.element('ventureActivity').textContent,/Uploading to PC.*File 2 of 2.*8 MB.*<1% total/);
+ const meter=c.element('ventureUploadProgress');
+ assert.equal(meter.hidden,false);assert.ok(meter.value>0&&meter.value<1);
+});
+
+test('20 GB offsets survive a lost chunk receipt, then final verification gets a long timeout',async()=>{
+ const c=fixture(),size=20*GiB,chunk=8*MiB,reads=[],puts=[];
+ c.ventureConfigureUploads({ventureUploadsV1:true,ventureMaxUploadBytes:size});
+ const archive={name:'large.zip',size,slice(start,end){
+  reads.push([start,end]);assert.ok(end-start<=chunk);
+  return {arrayBuffer:async()=>new ArrayBuffer(end-start)};
+ }};
+ c.state.pending=c.venturePrepareSubmission(c.state.current.id,{clientRequestId:'large'},[archive]);
+ let offset=size-2*chunk,starts=0,sends=0;
+ c.ventureFetch=async(path,options)=>{
+  if(options.method==='POST'&&path.includes('/transfers/')){
+   starts++;assert.equal(JSON.parse(options.body).files[0].size,size);
+   return {json:async()=>({received:[offset],chunkBytes:chunk})};
+  }
+  if(options.method==='PUT'){
+   const from=Number(new URL(path,'https://pc.example').searchParams.get('offset'));
+   assert.equal(from,offset);puts.push(from);offset+=options.body.byteLength;
+   if(puts.length===1)throw Object.assign(Error('Lost receipt'),{status:503});
+   return {json:async()=>({received:offset})};
+  }
+  sends++;assert.equal(options.method,'POST');assert.equal(path,'/projects/old-conversation/runs');
+  assert.equal(options.timeoutMs,720000);assert.match(c.element('ventureActivity').textContent,/Verifying files/);
+  return {json:async()=>({clientRequestId:'large',runId:'run',status:'completed'})};
+ };
+ c.ventureLoadHistory=()=>{};
+ await c.venturePostPending();
+ assert.equal(c.element('ventureCheck').textContent,'Resume upload');
+ assert.equal(starts,1);assert.equal(sends,0);
+ await c.ventureCheckPending();
+ assert.equal(starts,2);assert.equal(sends,1);assert.equal(c.state.pending,null);
+ assert.deepEqual(puts,[size-2*chunk,size-chunk]);
+ assert.deepEqual(reads,[[size-2*chunk,size-chunk],[size-chunk,size]]);
+});
+
+test('an ambiguous final receipt reconciles the request ID before retry without re-uploading',async()=>{
+ for(const accepted of [true,false]){
+  const c=fixture(),archive=new File(['saved'],'project.zip');
+  c.ventureConfigureUploads({ventureUploadsV1:true,ventureMaxUploadBytes:20*GiB});
+  c.state.pending=c.venturePrepareSubmission(c.state.current.id,{clientRequestId:'recover'},[archive]);
+  let starts=0;
+  c.ventureFetch=async()=>{
+   starts++;return {json:async()=>({received:[archive.size],chunkBytes:8*MiB})};
+  };
+  const calls=[],run={clientRequestId:'recover',runId:'saved',status:'completed'};
+  c.ventureJSON=async(path,method='GET',body)=>{
+   calls.push(method);
+   if(method==='GET')return {runs:accepted?[run]:[]};
+   assert.equal(body.clientRequestId,'recover');
+   if(calls.length===1)throw new DOMException('Timed out','AbortError');
+   return run;
+  };
+  c.ventureLoadHistory=()=>{};
+  await c.venturePostPending();
+  assert.deepEqual(calls,['POST']);
+  assert.equal(c.element('ventureCheck').textContent,'Retry same submission');
+  await c.ventureCheckPending();
+  assert.equal(starts,1);
+  assert.deepEqual(calls,accepted?['POST','GET']:['POST','GET','POST']);
+  assert.equal(c.state.pending,null);assert.equal(c.state.runs.length,1);
+ }
 });
 
 test('a lost final receipt retries the same JSON without changing settings or duplicating a run',async()=>{

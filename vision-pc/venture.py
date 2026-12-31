@@ -29,7 +29,9 @@ CONVERSATION_ID = re.compile(r'^[A-Za-z0-9_-]{16,120}$')
 MIB = 1024*1024
 # Up to 12 variable values of 500 characters each, even with escaped Unicode.
 SETTINGS_BODY_LIMIT = 80*1024
-UPLOAD_LIMIT = 128*MIB
+UPLOAD_LIMIT = 20*1024*MIB
+# Multipart clients have no resumable transport and buffer a full request.
+MULTIPART_LIMIT = 128*MIB
 
 
 def disk_name(value: str) -> str:

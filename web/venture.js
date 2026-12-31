@@ -35,7 +35,7 @@ async function ventureFetch(path,options={}){
  const {timeoutMs,...fetchOptions}=options;const epoch=venture.epoch,controller=new AbortController(),parentSignal=options.signal;const abort=()=>controller.abort();if(parentSignal?.aborted)abort();else parentSignal?.addEventListener('abort',abort,{once:true});const timer=setTimeout(()=>controller.abort(),Number.isFinite(timeoutMs)?Math.max(1000,Math.min(720000,timeoutMs)):options.body instanceof FormData?180000:20000);
  try{const response=await cloudFetch(path,{...fetchOptions,signal:controller.signal});if(epoch!==venture.epoch)throw new DOMException('Account changed','AbortError');await consoleCheckedResponse(response);return response;}finally{clearTimeout(timer);parentSignal?.removeEventListener('abort',abort);}
 }
-async function ventureJSON(path,method='GET',body){const response=await ventureFetch(path,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});return response.json();}
+async function ventureJSON(path,method='GET',body,timeoutMs){const response=await ventureFetch(path,{method,timeoutMs,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});return response.json();}
 function venturePath(cid=venture.current?.id){if(!cid)throw new Error('Start a venture first.');return '/venture/conversations/'+encodeURIComponent(cid);}
 function ventureRunPath(cid=venture.current?.id){if(!cid)throw new Error('Start a venture first.');return '/projects/'+encodeURIComponent(cid)+'/runs';}
 function ventureSetNotice(message){venture.uploadNotice=false;venture.notice=message||'';$('ventureNotice').textContent=venture.notice;$('ventureNotice').hidden=!venture.notice;}
@@ -109,6 +109,7 @@ function ventureInstall(){
 function ventureSidebar(open){$('visionVenture').classList.toggle('history-open',open);$('ventureHistoryToggle').setAttribute('aria-expanded',String(open));const mobile=matchMedia('(max-width:760px)').matches;$('ventureScrim').hidden=!open||!mobile;$('ventureSidebar').inert=!open;$('visionVenture').querySelector('.venture-main').inert=mobile&&open;}
 function ventureIdentity(){
  const uid=ventureScope();if(uid===venture.uid)return;
+ ventureConfigureUploads();
  venture.pending?.controller?.abort();$('ventureUploadProgress').hidden=true;venture.transferSupported=false;venture.epoch++;venture.selection++;venture.uid=uid;if(typeof ventureCloseLocalInfo==='function')ventureCloseLocalInfo();if(typeof ventureImagesReset==='function')ventureImagesReset();if(typeof ventureContextReset==='function')ventureContextReset();venture.ready=false;venture.current=null;venture.runs=[];venture.history=[];venture.files=[];venture.drafts.clear();venture.editDraft=null;venture.editing=false;venture.pending=null;venture.calibration=null;venture.funding=null;venture.fundingError='';venture.fundingSerial=(venture.fundingSerial||0)+1;venture.fundingRequest=null;venture.fundingSaving=false;venture.models=null;venture.advanced=false;ventureCloseVariableEditor();$('ventureVariableList').replaceChildren();venture.localCapability=null;venture.modelsLoading=false;ventureUltraProgressState.clear();venture.ultraNoticePromise=null;document.querySelectorAll('.venture-local-image,.venture-ultra-notice,.venture-local-notice').forEach(d=>d.close());venture.modelNotice='';venture.fundingReturn=null;venture.sending=false;venture.cancelling=false;venture.polling=false;venture.cursor=0;venture.settings=ventureSettings();venture.preferenceRevision=undefined;venture.defaultEpoch='';venture.localAcknowledged=false;venture.explicitModelSelection=false;venture.profiles={};venture.savedSettingsVersion=venture.settingsVersion;venture.rendered.clear();ventureResetAvatar();$('ventureAvatarStatus').textContent='Photos are automatically cropped and compressed.';$('ventureStoragePath').textContent='';$('ventureStorageDetails').hidden=true;clearTimeout(venture.poll);clearTimeout(venture.settingsSaving);ventureStopDictation();
  $('ventureTurns')?.replaceChildren();$('ventureHistory')?.replaceChildren();$('ventureMessage').value='';$('ventureKey').value='';$('ventureSearch').value='';$('ventureAttachments').replaceChildren();$('ventureBalanceDialog').close();$('ventureRenameDialog').close();consoleClosePreview();ventureClose();
 }
@@ -123,7 +124,7 @@ async function ventureOpen(){
  venture.open=true;venture.ready=false;$('visionConsole').hidden=true;$('visionVenture').hidden=false;ventureSidebar(matchMedia('(min-width:761px)').matches);venture.viewport?.();venturePaintAccount();ventureSetNotice('');const epoch=venture.epoch;
  try{const health=await ventureJSON('/health');if(epoch!==venture.epoch)return;if(!health.capabilities?.ventureV2)throw new Error('Venture needs the new FUPCJ Server update. Your existing board and saved projects are unchanged.');
  venture.advanced=health.capabilities.ventureAstraV1===true;
- venture.transferSupported=health.capabilities.ventureUploadsV1===true;
+ ventureConfigureUploads(health.capabilities);
  if(typeof ventureContextSetHealth==='function')ventureContextSetHealth(health);
  const prefs=await ventureJSON('/venture/preferences');if(epoch!==venture.epoch)return;ventureAcceptPreferences(prefs);venture.settings=ventureSettings(prefs.settings);venture.savedSettingsVersion=venture.settingsVersion;venturePaintSettings();void ventureLoadModels();await ventureLoadHistory();
  const saved=venture.current?.id||ventureRecall('selection');if(saved)await ventureSelect(saved);else ventureBlank();if(epoch!==venture.epoch)return;venture.ready=true;venturePaintStatus();void ventureLoadFunding();void ventureLoadProfile();venture.fundingReturn=ventureRecall('funding-return');void ventureResumeFunding();if(ventureIsLocal())void ventureLocalNotice();
@@ -308,11 +309,35 @@ function venturePaintStatus(){
  $('ventureActivity').textContent=venture.sending?(venture.pending?.progress||'Uploading… Keep this page open.'):transferring?'Upload paused. Keep this page open.':pending?(venture.pending.form?'Submission unconfirmed. Retry with the same request ID.':'Earlier submission unconfirmed. Check status or start a new venture.'):active?ventureLoadingLabels(active)[0]:venture.notice?'Review the message above.':'Ready when you are.';$('ventureActivity').classList.toggle('working',!!active||venture.sending);$('ventureActivity').parentElement.classList.toggle('pending',pending);
  $('ventureCheck').hidden=!!(pending&&venture.sending)||(!venture.notice&&!pending)||(venture.uploadNotice&&!pending);$('ventureCheck').textContent=transferring?'Resume upload':venture.pending?.form?'Retry same submission':'Check status';$('ventureCheck').disabled=venture.sending;
  $('venturePendingNew').hidden=!pending||!!venture.pending.form;$('venturePendingNew').disabled=venture.sending||!venture.ready;
- $('ventureFootnote').textContent=transferring?'Keep this page open. Venture sends the message once all files are on the PC.':venture.sending?'Uploads must finish before you close this page.':pending?'Starting a new venture keeps any accepted work saved in this conversation.':active?'FUPCJ Server keeps working after you close the browser. Reopen Venture to see progress.':'Accepted requests continue after closing the browser while FUPCJ stays online.';
+ venturePaintFootnote();
  $('ventureToolsLabel').textContent=ventureIsLocal()?(ventureLocalVisionReady()?'Local text, images & files · no API token charge':'Local text & files · no API token charge'):venture.settings.runOptions.codeInterpreter?'Code & files ready':'Text only';if(typeof ventureContextPaint==='function')ventureContextPaint();
 }
-function venturePaintAttachments(){const host=$('ventureAttachments');host.innerHTML=venture.files.map((file,index)=>'<span class="venture-attachment">'+ventureIcon('file')+'<span>'+escapeHTML(file.name)+'</span><button type="button" data-remove="'+index+'" aria-label="Remove '+escapeHTML(file.name)+'">×</button></span>').join('');}
-function ventureAddFiles(files){if(venture.sending||venture.pending){ventureSetNotice(venture.sending?'Wait for the current upload to finish before changing attachments.':venture.pending.form?'Retry the same submission before changing its attachments.':'An earlier submission is still unconfirmed. Choose Start new venture, then attach your image again.');venturePaintStatus();return;}let total=venture.files.reduce((sum,f)=>sum+f.size,0);for(const file of Array.from(files||[])){if(venture.files.length>=20||total+file.size>128*1024*1024){ventureSetNotice('Attach up to 20 files and 128 MB total per message.');break;}venture.files.push(file);total+=file.size;}venturePaintAttachments();}
+function venturePaintFootnote(){
+ $('ventureFootnote').textContent=ventureUploadActive(venture.pending)?'Keep this page open. Venture sends the message once all files are on the PC.':
+  venture.sending?'Keep this page open until the PC confirms submission.':
+  venture.pending?'Starting a new venture keeps any accepted work saved in this conversation.':
+  venture.files.length?ventureAttachmentGuide():
+  venture.runs.some(ventureActive)?'FUPCJ Server keeps working after you close the browser. Reopen Venture to see progress.':
+  'Accepted requests continue after closing the browser while FUPCJ stays online.';
+}
+function venturePaintAttachments(){
+ const host=$('ventureAttachments');
+ host.innerHTML=venture.files.map((file,index)=>'<span class="venture-attachment">'+ventureIcon('file')+'<span>'+escapeHTML(file.name)+'</span><button type="button" data-remove="'+index+'" aria-label="Remove '+escapeHTML(file.name)+'">×</button></span>').join('');
+ venturePaintFootnote();
+}
+function ventureAddFiles(files){
+ if(venture.sending||venture.pending){
+  ventureSetNotice(venture.sending?'Wait for the current upload to finish before changing attachments.':venture.pending.form?'Retry the same submission before changing its attachments.':'An earlier submission is still unconfirmed. Choose Start new venture, then attach your files again.');
+  venturePaintStatus();return;
+ }
+ if(venture.uploadNotice)ventureSetNotice('');
+ for(const file of Array.from(files||[])){
+  try{ventureCheckAttachments([...venture.files,file]);}
+  catch(error){ventureSetNotice(ventureError(error));venture.uploadNotice=true;break;}
+  venture.files.push(file);
+ }
+ venturePaintAttachments();venturePaintStatus();
+}
 function ventureResizeComposer(){const field=$('ventureMessage');field.style.height='auto';field.style.height=Math.min(field.scrollHeight,Math.max(100,window.innerHeight*.25))+'px';}
 async function ventureSend(retry=null){
  if(venture.settings.model==='qwen3.8-local'&&venture.settings.qwenUncensored===true&&!ventureHereticAvailable()){
@@ -336,7 +361,6 @@ async function ventureSend(retry=null){
   // Board exports mix text, image Blobs and Uint8Array attachments. Use the
   // bundled exporter that already accepts those types and checks ZIP paths.
   const archive=await R.zip(bundle);if(epoch!==venture.epoch)return;
-  if(archive.size+files.reduce((sum,f)=>sum+f.size,0)>128*1024*1024)throw new Error('The board and attachments exceed the 128 MB message limit.');
   boardFile=archive;
  }
  const options={clientRequestId:ventureId(),...venture.settings,preferenceRevision:venture.preferenceRevision,message:message||(board?'Follow the instructions in the Vision board.':'Use the attached files.'),...(boardContext?{boardContext}:{projectPrompt}),previousRunId:retry?retry.previousRunId||null:venture.runs.at(-1)?.runId||null,...(retry?{retryOf:retry.runId}:{})};

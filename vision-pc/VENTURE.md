@@ -156,16 +156,35 @@ in the chat downloads its original from the PC. Incoming files are retained
 under the conversation's `uploads` folder independently of **Save to PC**,
 which controls extra copies of generated output.
 
-On processors advertising `ventureUploadsV1`, the browser sends 2 MiB
-pieces with SHA-256 checksums. The PC tracks confirmed offsets by account,
-conversation and request ID. Only the final JSON submission can queue a run.
-The PC rechecks all pieces and ZIP metadata before accepting it. Unfinished
-transfers expire after 24 hours of inactivity and count toward an account
-limit of eight transfers and 256 MiB. Earlier clients can still submit multipart
-requests. Password-protected ZIPs, links and unsafe member paths are rejected.
-The source preview covers up to 150 text files, 64 KiB each and 2 MB in total.
-Code Interpreter can read the complete ZIP in the evidence package's `original/`
-folder even when a preview is partial.
+Updated processors advertise `ventureMaxUploadBytes` of 20 GiB per message.
+Venture sends up to 20 attachments in 8 MiB pieces. Existing 2 MiB transfers
+can finish after an upgrade. The PC verifies each piece using SHA-256 and
+tracks confirmed offsets by account, conversation and request ID. It stores
+the completed file in the conversation using a hard link where possible.
+Only the final JSON submission can queue a run. Unfinished transfers expire
+after 24 hours of inactivity. An account may have up to eight pending transfers
+and 40 GiB pending. Free disk space also limits uploads. Legacy multipart
+clients still have a 128 MiB limit.
+
+The PC automatically divides ZIP inventories into numbered parts, each covering
+up to 2,000 entries or 256 MiB expanded. The files remain together in the chat.
+Each `parts/part-NNNN.jsonl` record describes the full path, zero-based entry
+index and byte range in the original. ZIP search previews sample up to 150
+text files, 64 KiB each and 2 MB in total. Embedded document previews are
+skipped for large ZIPs. Attach an important PDF separately in the same message.
+
+For inputs up to 128 MiB, Code Interpreter receives the original under
+`original/` in the evidence package. Larger originals stay on the PC.
+The PC sends the ZIP index and selected whole source files, up to 20,000 files
+and 48 MiB of source in total. The evidence manifest records which files are
+included. With Code & files enabled, Astra 6.3 can request selected original
+bytes using `venture_parts`. A request selects up to 12 ranges totaling 16 MiB
+from a single attachment in the current conversation branch. Stored ZIP
+members and raw files support direct offsets. Reading a deflated member
+requires replaying the prefix, with a 256 MiB work budget per call. Other
+compression formats allow raw archive ranges. Tool continuations use the
+existing retrieval and billing limits. A successful upload does not imply
+that the model read every byte.
 
 Venture uses the existing offline tools rather than treating every binary as text:
 PDF/Office extraction and page previews, spreadsheet evidence, image input,
@@ -180,8 +199,10 @@ vector database or semantic embedding model. Prepared archives/original files
 remain available to Code Interpreter where supported. The selected OpenAI model
 still performs reasoning and code execution in OpenAI's environment.
 
-Current bounds include 20 chat attachments totaling 128 MiB per message, 100 MiB retained
-per generated artifact, bounded ZIP expansion (2,000 entries/256 MiB/ratio 200),
+The PC rejects encrypted ZIPs, links, unsafe member paths, ZIPs over 150,000
+entries or 24 MiB of directory metadata, and more than 128 GiB expanded.
+Each entry may expand to the greater of 1 MiB and 200 times its compressed size.
+Other limits include 100 MiB retained per generated artifact,
 32-megapixel image inspection, up to 120 video frames, two-hour videos and
 eight-hour audio. Existing document extractor limits still apply. These are
 practical safeguards, not a claim to understand every file format perfectly.

@@ -260,8 +260,13 @@ class ContextIntegration:
                                  'offset': {'type':'integer','minimum':0,'description':'Evidence-unit offset for source pagination; start at 0, then use nextOffset. For page use zero-based PDF page index.'}},
                      required=['operation','query','reference','offset']))]
 
+    def parts_enabled(self, row):
+        return (json.loads(row.get('context_metrics_json') or '{}').get('pcFileParts') is True
+                and self.tools_supported(row)
+                and json.loads(row.get('run_options_json') or '{}').get('codeInterpreter') is True)
+
     def record_response(self, row, response):
-        if row.get('board_context_json') and response.get('id'):
+        if (row.get('board_context_json') or self.parts_enabled(row)) and response.get('id'):
             with self.db() as db:
                 db.execute('INSERT OR REPLACE INTO context_responses VALUES(?,?,?)',
                            (row['id'], response['id'], json.dumps(response)))
@@ -284,6 +289,9 @@ class ContextIntegration:
             self.sessions.update(row['id'], context_metrics_json=json.dumps(metrics))
 
     def execute(self, row, call, key):
+        if call.get('name') == 'venture_parts' and self.parts_enabled(row):
+            from venture_parts import execute_parts
+            return execute_parts(self.sessions, row, call, key)
         binding = self.binding(row)
         if not binding or call.get('name') != 'vision_context':
             return {'error':'Unknown retrieval operation.'}, []
@@ -416,7 +424,8 @@ class ContextIntegration:
 
     def continuation(self, row, response, key):
         calls = [item for item in response.get('output',[]) if item.get('type')=='function_call']
-        if not row.get('board_context_json') or not calls:
+        parts = self.parts_enabled(row)
+        if not calls or not (row.get('board_context_json') or parts):
             return None
         if row.get('cancel_requested'):
             return None
@@ -434,7 +443,10 @@ class ContextIntegration:
             extras.extend(visual)
         from sessions import normalize_run_options, run_response_settings
         options=normalize_run_options(json.loads(row.get('run_options_json') or '{}'))
-        tools=self.tools(row)
+        tools=self.tools(row) if row.get('board_context_json') else []
+        if parts:
+            from venture_parts import parts_tool
+            tools.append(parts_tool())
         if options['codeInterpreter']:
             with self.db() as db:
                 uploaded=[v[0] for v in db.execute('SELECT provider_id FROM context_uploads WHERE run_id=? AND provider_id IS NOT NULL AND container_id IS NULL',(row['id'],))]

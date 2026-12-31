@@ -20,6 +20,7 @@ from flask import Flask, Response, g, has_request_context, jsonify, request, str
 import requests
 from werkzeug.exceptions import HTTPException
 
+from venture import UPLOAD_LIMIT as VENTURE_UPLOAD_LIMIT
 from media import normalize_url, process_job, MEDIA_LOCK
 from sessions import Sessions, PROJECT_LIMIT, UPLOAD_LIMIT, model_output_token_limit, protect_secret, unprotect_secret
 from church_admin import ChurchAdmin
@@ -220,7 +221,7 @@ def http_error(error):
                    else 'Dictation recording exceeds 12 MB.' if request.path.startswith('/api/venture/dictation')
                    else 'Profile image exceeds 6 MB.' if request.path=='/api/venture/profile'
                    else 'Upload chunk too large. Resume this upload in Venture.' if '/transfers/' in request.path
-                   else 'The message exceeds the Venture limit. Use up to 128 MB of attachments.' if getattr(g,'venture_run',False)
+                   else 'The request is too large. Reopen the latest Venture for resumable uploads up to 20 GB.' if getattr(g,'venture_run',False)
                    else 'Document uploads exceed 50 MB.' if '/documents' in request.path
                    else 'Video uploads exceed 5 GB. Choose a smaller video.' if '/media' in request.path
                    else 'Server transcription audio uploads exceed 100 MB.' if '/transcriptions' in request.path
@@ -416,7 +417,7 @@ def health():
                    intelligentContext=sessions.context.capability(),
                    vortex=vortex.capability(),
                    churchAdmins={'enabled': church_admin.settings.get('enabled') is True, 'version': '1.0.0', 'nativeMcpReady': bool(church_mcp.catalog), 'credentialsSaved': (church_admin.directory/'pco-credentials.dpapi').is_file()},
-                   capabilities={'projectAutoNamingV1': True, 'frameCollectionsV1': True, 'intelligentContextV1': bool(sessions.context.engine), 'ventureV2': True, 'ventureAstraV1': True, 'ventureUploadsV1': True, 'ventureV1': True, 'ventureMaxUploadBytes': 128*1024*1024, 'runParametersV1': True, 'persistentProjects': True, 'persistentRuns': True, 'projectRevision': True, 'accountProjects': bool(app.config.get('FIREBASE_IDENTITY')), 'localTranscription': local['ready'], 'geminiTranscription': True, 'soundEvents': sounds['ready'], 'uploadedMedia': video['ready'], 'documentProcessing': document['ready'], 'temporarySessions': trials.enabled()})
+                   capabilities={'projectAutoNamingV1': True, 'frameCollectionsV1': True, 'intelligentContextV1': bool(sessions.context.engine), 'ventureV2': True, 'ventureAstraV1': True, 'ventureUploadsV1': True, 'ventureV1': True, 'ventureMaxUploadBytes': VENTURE_UPLOAD_LIMIT, 'runParametersV1': True, 'persistentProjects': True, 'persistentRuns': True, 'projectRevision': True, 'accountProjects': bool(app.config.get('FIREBASE_IDENTITY')), 'localTranscription': local['ready'], 'geminiTranscription': True, 'soundEvents': sounds['ready'], 'uploadedMedia': video['ready'], 'documentProcessing': document['ready'], 'temporarySessions': trials.enabled()})
 
 
 def get_job(job_id):

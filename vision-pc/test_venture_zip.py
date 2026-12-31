@@ -8,7 +8,8 @@ from unittest.mock import patch
 import zipfile
 
 import test_venture
-from venture_files import Preparation, check_zip, zip_preview
+from test_sessions import FakeResponse
+from venture_files import Preparation, PART_BYTES, _batches, check_zip, zip_preview
 
 
 def packed(entries):
@@ -39,9 +40,33 @@ class ArchiveTests(unittest.TestCase):
         self.path.write_bytes(packed([('large.txt', b'0' * 1_100_000)]))
         with self.assertRaisesRegex(ValueError, 'expansion ratio'):
             check_zip(self.path)
-        self.path.write_bytes(packed([(f'{n}.txt', '') for n in range(2001)]))
-        with self.assertRaisesRegex(ValueError, '2,000'):
+        entries = [(f'{n}.txt', '') for n in range(2001)]
+        self.path.write_bytes(packed(entries + [('../late.py', 'forbidden')]))
+        with self.assertRaisesRegex(ValueError, 'unsafe'):
             check_zip(self.path)
+
+    def test_batch_coverage_and_64_bit_offsets(self):
+        small, huge = zipfile.ZipInfo('a'), zipfile.ZipInfo('b')
+        small.file_size, huge.file_size = 9, 20 * 1024**3 - 9
+        batches = list(_batches([small, huge]))
+        self.assertEqual(sum(length for part in batches for _,_,length in part), 20 * 1024**3)
+        self.assertGreater(batches[-1][0][1], 2**34)
+        self.assertTrue(all(sum(length for _,_,length in part) <= PART_BYTES for part in batches))
+        self.assertEqual([off for part in batches for i,off,_ in part if i == 1],
+                         list(range(0, huge.file_size, PART_BYTES)))
+
+    def test_large_project_uses_all_parts_and_skips_small_document_worker(self):
+        entries = [(f'src/{n}.swift', f'let value = {n}') for n in range(2001)]
+        self.path.write_bytes(packed(entries + [('manual.pdf', 'example')]))
+        check_zip(self.path)
+        result, docs = zip_preview(self.path, self.path.name)
+        self.assertFalse(docs)
+        self.assertEqual(result['partCount'], 2)
+        self.assertTrue(any('2000.swift' in item['location'] for item in result['artifacts'][1:]))
+        self.assertEqual(len(result['artifacts']), 77)
+        with patch('venture_files.MAX_DIRECTORY', 64):
+            with self.assertRaisesRegex(ValueError, 'directory'):
+                check_zip(self.path)
 
     def test_inventory_lists_members_beyond_preview_limit(self):
         entries = [('first.swift', 'x' * 70000 + 'hidden tail'), ('binary.py', b'\0not text')]
@@ -63,6 +88,56 @@ class VentureArchiveTests(unittest.TestCase):
     headers = test_venture.VentureTests.headers
     setUp = test_venture.VentureTests.setUp
     tearDown = test_venture.VentureTests.tearDown
+
+    def test_pc_only_zip_followup_reads_binary_without_uploading_whole_project(self):
+        from venture_parts import input_handle
+        source = packed([('main.py', 'print(123)'), ('data/resource.bin', b'the selected data')])
+        options = dict(clientRequestId='venture-parts', message='Use the data', model='gpt-6.3-astra',
+                       runOptions={'codeInterpreter': True})
+        accepted = self.client.post('/api/projects/'+self.cid+'/runs', headers=self.a, data={
+            'attachments': [(io.BytesIO(source), 'project.zip')], 'options': json.dumps(options)})
+        self.assertEqual(accepted.status_code, 202, accepted.json)
+        rid = accepted.json['runId']
+        file = json.loads(self.service.row(rid)['inputs_json'])[0]
+        handle = input_handle(file)
+        packages, submitted = [], []
+        def fake(key, method, path, **kwargs):
+            if path == '/files':
+                packages.append(kwargs['files']['file'][1].read())
+                return FakeResponse({'id': 'file_'+str(len(packages))})
+            self.assertEqual((method, path), ('POST','/responses'))
+            submitted.append(kwargs['json'])
+            call = dict(type='function_call', name='venture_parts', call_id='call_01', arguments=json.dumps(
+                dict(handle=handle, ranges=[dict(index=1, offset=4, bytes=8)])))
+            reply = dict(type='message',content=[dict(type='output_text',text='Read selected resource.')])
+            result = dict(id='resp_pc_'+str(len(submitted)), status='completed',
+                          usage=dict(input_tokens=40,output_tokens=10), output=[call if len(submitted)==1 else reply])
+            return FakeResponse(events=[dict(type='response.created',sequence_number=0,
+                                             response={'id':result['id'],'status':'in_progress'}),
+                                        dict(type='response.completed',sequence_number=1,response=result)])
+        with patch('venture_parts.INLINE_BYTES', 64), patch.object(self.service,'call',side_effect=fake):
+            self.service.work_once()
+            self.service.work_once()
+        row = self.service.row(rid)
+        self.assertEqual(row['status'], 'completed', row.get('error'))
+        self.assertEqual(len(packages), 2)
+        with zipfile.ZipFile(io.BytesIO(packages[0])) as info:
+            self.assertFalse(any(p.startswith('original/') for p in info.namelist()))
+            records = [json.loads(line) for line in info.read('parts/part-0001.jsonl').splitlines()]
+            self.assertEqual(info.read(records[0]['source']), b'print(123)')
+            self.assertEqual(records[1]['path'],'data/resource.bin')
+        with zipfile.ZipFile(io.BytesIO(packages[1])) as extra:
+            self.assertEqual(extra.read(json.loads(extra.read('ranges.json'))[0]['file']), b'selected')
+        self.assertIn(handle, json.dumps(submitted[0]))
+        self.assertNotIn(str(self.root), json.dumps(submitted))
+        self.assertEqual(submitted[1]['previous_response_id'], 'resp_pc_1')
+        self.assertEqual(submitted[1]['instructions'], submitted[0]['instructions'])
+        for request in submitted:
+            self.assertEqual([t['name'] for t in request['tools'] if t['type']=='function'],['venture_parts'])
+        code = next(t for t in submitted[1]['tools'] if t['type']=='code_interpreter')
+        self.assertCountEqual(code['container']['file_ids'], ['file_1','file_2'])
+        self.assertEqual(self.service.snapshot(rid)['contextMetrics']['providerUsage']['input_tokens'], 80)
+        self.assertEqual(Path(file['path']).read_bytes(), source)
 
     def test_code_and_pdf_originals_reach_interpreter(self):
         pdf = b'%PDF-1.7\n% test document\n%%EOF'

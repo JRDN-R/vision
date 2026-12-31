@@ -2,14 +2,16 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
 
 import server
 import test_venture
-from venture_uploads import CHUNK_BYTES, MAX_PENDING, UPLOAD_LIMIT
+from venture_uploads import CHUNK_BYTES, LEGACY_CHUNK_BYTES, MAX_PENDING, RESERVE, UPLOAD_LIMIT
 
 
 class UploadTests(unittest.TestCase):
@@ -130,7 +132,9 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.put().status_code, 404)
         self.assertEqual(self.submit().status_code, 409)
 
-    def test_manifest_limits_and_account_reservations(self):
+    @patch('venture_uploads.shutil.disk_usage')
+    def test_manifest_limits_and_account_reservations(self, usage):
+        usage.return_value.free = 2 * UPLOAD_LIMIT + RESERVE
         for files in ([], self.files * 21, [dict(name='a', size=-1)], [dict(name='a', size=True)],
                       [dict(name='../../escape.txt', size=1)], [dict(name=r'..\escape.txt', size=1)],
                       [dict(name='a', size=1, path='elsewhere')]):
@@ -166,9 +170,10 @@ class UploadTests(unittest.TestCase):
 
     def test_failed_write_and_changed_piece_never_enqueue(self):
         self.assertEqual(self.begin().status_code, 200)
-        with patch('venture_uploads.os') as os:
-            os.fsync.side_effect = OSError('private PC path')
+        with patch('venture_uploads.os', wraps=os) as system:
+            system.fsync.side_effect = OSError('private PC path')
             failure = self.put()
+            system.fsync.assert_called_once()
         self.assertEqual(failure.status_code, 503, failure.json)
         self.assertNotIn('private PC path', failure.get_data(as_text=True))
         self.assertEqual(self.begin().json['received'], [0])
@@ -197,4 +202,96 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(accepted.status_code, 202, accepted.json)
         inputs = json.loads(self.service.row(accepted.json['runId'])['inputs_json'])
         self.assertEqual(Path(inputs[0]['path']).read_bytes(), b'')
+        self.assert_pending(0)
+
+    @patch('venture_uploads.shutil.disk_usage')
+    def test_twenty_gib_last_chunk_without_allocating_a_large_file(self, usage):
+        self.assertEqual(UPLOAD_LIMIT, 20 * 1024 ** 3)
+        self.files[0]['size'] = UPLOAD_LIMIT
+        usage.return_value.free = UPLOAD_LIMIT + RESERVE - 1
+        self.assertEqual(self.begin().status_code, 507)
+        self.assert_pending(0)
+        usage.return_value.free += 1
+        self.assertEqual(self.begin().json['chunkBytes'], 8 * 1024 ** 2)
+        offset = UPLOAD_LIMIT - CHUNK_BYTES
+        hashes = [['0' * 64] * (offset // CHUNK_BYTES)]
+        with server.connect_db() as db:
+            db.execute('UPDATE venture_transfers SET hashes=?', (json.dumps(hashes),))
+        usage.return_value.free = CHUNK_BYTES + RESERVE
+        self.assertEqual(self.begin().json['received'], [offset])
+        with patch('venture_uploads.save_piece', return_value=None) as write:
+            last = self.put(b'X' * CHUNK_BYTES, offset=offset)
+            self.assertEqual(last.status_code, 200, last.json)
+            self.assertEqual(write.call_args.args[1], offset)
+            self.assertEqual(last.json['received'], UPLOAD_LIMIT)
+        self.assertEqual(self.put(offset=UPLOAD_LIMIT).status_code, 400)
+
+    def test_legacy_two_mib_resume_after_schema_upgrade(self):
+        data = b'A' * LEGACY_CHUNK_BYTES
+        self.files[0]['size'] = len(data) + 3
+        folder = self.uploads._folder(self.cid, 'firebase:alice', self.request_id)
+        folder.mkdir(parents=True)
+        (folder / '0-0.part').write_bytes(data)
+        with server.connect_db() as db:
+            db.execute('DROP TABLE venture_transfers')
+            db.execute('''CREATE TABLE venture_transfers (
+                cid TEXT NOT NULL, uid TEXT NOT NULL, client_id TEXT NOT NULL,
+                files TEXT NOT NULL, hashes TEXT NOT NULL, total INTEGER NOT NULL,
+                updated_at REAL NOT NULL, PRIMARY KEY(cid,client_id))''')
+            db.execute('INSERT INTO venture_transfers VALUES(?,?,?,?,?,?,?)',
+                       (self.cid, 'firebase:alice', self.request_id, json.dumps(self.files),
+                        json.dumps([[hashlib.sha256(data).hexdigest()]]), len(data) + 3, time.time()))
+        self.uploads.initialize()
+        resume = self.begin().json
+        self.assertEqual(resume['chunkBytes'], LEGACY_CHUNK_BYTES)
+        self.assertEqual(resume['received'], [len(data)])
+        self.assertEqual(self.put(offset=len(data)).json['received'], len(data) + 3)
+        accepted = self.submit()
+        self.assertEqual(accepted.status_code, 202, accepted.json)
+        inputs = json.loads(self.service.row(accepted.json['runId'])['inputs_json'])
+        self.assertEqual(Path(inputs[0]['path']).read_bytes(), data + b'abc')
+        self.assert_pending(0)
+
+    def test_uncommitted_tail_is_replaced_and_rechecked(self):
+        data = b'A' * CHUNK_BYTES
+        self.files[0]['size'] = len(data) + 3
+        self.assertEqual(self.begin().status_code, 200)
+        self.assertEqual(self.put(data).status_code, 200)
+        with next(self.directory.glob('*/*.part')).open('ab') as stream:
+            stream.write(b'extra bytes written before crash')
+        self.uploads.initialize()
+        self.assertEqual(self.begin().json['received'], [len(data)])
+        self.assertEqual(self.put(offset=len(data)).status_code, 200)
+        with patch.object(self.uploads, '_verify', wraps=self.uploads._verify) as verify:
+            accepted = self.submit()
+            self.assertEqual(accepted.status_code, 202, accepted.json)
+            verify.assert_called_once()
+        inputs = json.loads(self.service.row(accepted.json['runId'])['inputs_json'])
+        self.assertEqual(Path(inputs[0]['path']).read_bytes(), data + b'abc')
+
+    def test_linked_input_survives_cancellation_and_reused_id(self):
+        self.assertEqual(self.begin().status_code, 200)
+        self.assertEqual(self.put().status_code, 200)
+        directory = self.venture.run_directory(self.cid, '0' * 32)
+        directory.mkdir(parents=True)
+        source = next(self.directory.glob('*/*.part'))
+        inputs = self.uploads.materialize(self.cid, 'firebase:alice', self.request_id, self.files, directory)
+        retained = Path(inputs[0]['path'])
+        self.assertTrue(retained.samefile(source))
+        self.assertEqual(self.client.delete(self.url, headers=self.a).status_code, 200)
+        self.assertEqual(self.begin().status_code, 200)
+        self.assertEqual(self.put(b'xyz').status_code, 200)
+        self.assertEqual(source.read_bytes(), b'xyz')
+        self.assertEqual(retained.read_bytes(), b'abc')
+
+    def test_without_hard_links_copy_and_verify(self):
+        self.assertEqual(self.begin().status_code, 200)
+        self.assertEqual(self.put().status_code, 200)
+        with patch('venture_uploads.os', wraps=os) as system:
+            system.link.side_effect = OSError('No hard links on this filesystem')
+            accepted = self.submit()
+            self.assertEqual(accepted.status_code, 202, accepted.json)
+            system.link.assert_called_once()
+        inputs = json.loads(self.service.row(accepted.json['runId'])['inputs_json'])
+        self.assertEqual(Path(inputs[0]['path']).read_bytes(), b'abc')
         self.assert_pending(0)

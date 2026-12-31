@@ -1,8 +1,8 @@
 {
-  "title": "Venture file uploads",
+  "title": "Large projects in Venture",
   "items": [
-    "Attach a source ZIP and PDF together with Code & files. The PC confirms your files before Venture sends your message.",
-    "Keep Venture open while uploading. If the connection drops, tap Resume upload to continue from the last saved piece.",
-    "After sending, tap an attachment in the chat to download the original from the PC."
+    "Attach up to 20 GB per message with an updated PC. Send a project ZIP and its PDF together.",
+    "The PC indexes large ZIPs in parts. With Code & files, Astra 6.3 can request selected files or byte ranges from your saved originals.",
+    "Keep this page open until the PC accepts the message. If the transfer pauses, tap Resume upload."
   ]
 }
