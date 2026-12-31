@@ -11,7 +11,7 @@ function ventureTransferCheck(pending,epoch){
 }
 function ventureTransferProgress(pending,received,total,index){
  const pct=total?Math.floor(100*received/total):100;
- pending.progress='Saving to PC · File '+(index+1)+' of '+pending.form.files.length+' · '+pct+'%';
+ pending.progress='Uploading to PC · File '+(index+1)+' of '+pending.form.files.length+' · '+pct+'%';
  const meter=$('ventureUploadProgress');
  meter.hidden=false;meter.value=pct;
  $('ventureActivity').textContent=pending.progress;
